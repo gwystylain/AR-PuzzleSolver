@@ -29,6 +29,47 @@ camera. It is replaced by something much smaller, for three reasons:
   button the user can walk to. The wall's two-column panels, drawn the same way on the
   board, make the count easy.
 
+### Played as a lobby
+
+From 2026-12-01 Mines is a lobby on the Spellinator server (`GameMode.MINES`, browsed as
+`mines`), alongside Sequence and Jigsaw. Whoever hosts scans the wall as before; the board
+goes to the lobby the moment the scan ends, and every phone in it sees the board and the
+plan.
+
+- **Anyone corrects the board.** A tap on a button steps it black, white, blue, red and
+  round again (`MinesBoard.next`) -- never magenta, since no mine is on the wall when it is
+  scanned -- and the green is never changed. One button a message (`mines_cell`), so two
+  players correcting different buttons at once both stand.
+- **Anyone sets the round's mines** (`budget`), while the host scans or after. **Nothing is
+  planned without one.** The host's New round clears the board and the budget together.
+- **The host's phone plans**, for everyone (`MinesLobbyPlanner`): one phone, because the
+  search is random and on several threads, and two phones could find two different plans of
+  one size. Every correction and budget change is a new revision of the lobby (`minesRev`);
+  a plan names the revision it answers, the server keeps only the plan for the board as it
+  stands, and a new revision stops the host's search for the old one.
+- **The plan is the fewest detonations the budget can be spent in** (`BudgetPlanner`), not
+  the fewest mines: a detonation is the whole team pressing buttons and then green, and the
+  room counts mines, not detonations. The host's phone has 15 s. First the model's passes,
+  for at most a tenth of that (1.5 s): a plan to start from. If that is over the budget, the
+  real-detonation search for fewer until it fits; then one detonation fewer at a time with
+  the whole budget to spend -- spare mines make a plan easy to find -- and every mine that
+  does nothing pruned. Held to a budget the search **never gives up early**: looking for
+  the fewest mines, a thread gives a size twelve failed restarts and moves on, but here
+  the size that is hard is the one that matters, so it restarts until the time is up (see
+  [below](#planning-to-a-budget)). **Only the final plan is sent**: the team starts
+  pressing as soon as a plan is on screen, so one that could be replaced seconds later is
+  worse than none (the user, 2026-12-01). Until it comes, every phone says the plan is
+  being worked out. A revision is planned once, and the server keeps the first plan sent
+  for it: on the phone, a second search of the same revision once replaced a six-mine plan
+  with a worse one 35 s after the first had arrived. On the 2026-11-30 wall that needed
+  nine mines on the model, six mines are planned in two detonations, and twelve in one
+  (eight of them used).
+- **Over budget** is said plainly, with the cheapest plan found shown for what it is.
+
+The lobby keeps the board, budget and plan in memory, like every other lobby; the server
+does no planning. Corrections, the budget and the host's board and plan are kept on the
+phone and sent again until the server has them, as Jigsaw's regions are.
+
 ### Held sideways
 
 From 2026-11-24 the screen is held in landscape while Mines is up, either way round and
@@ -411,11 +452,46 @@ buttons 47-52 px apart, 16-17 columns in view -- and panned at 100-250 px/s.
   a brighter wall with half-clipped LEDs and one of rows bowing 1.1 pitches; the old
   scanner fails both.
 
+### In the room, 2026-11-30
+
+Four scans, frames and log in `testVideos/phone-backup/2026-11-30/`. The user reported
+scanning better, but many whites missed, and plans that needed more mines than the
+room gave.
+
+- **The whites read purple.** The locked white balance put them at (90, 85, 138):
+  saturation 0.38, hue 250, nearer an armed mine's magenta than the blues. Half their
+  looks voted magenta, and a split vote is unknown: 13 across the three scans that
+  reached the end, every one tapped back to white by hand. The wall shows only white,
+  blue, red and the green (the user, 2026-12-01), so a magenta reading now joins the
+  white/blue split, settled by red over blue -- whites 0.63-0.79 that day, blues
+  0.19-0.28 -- or is red if it is as red as a red. Replayed, every one of the 13 reads
+  white, and the three boards match the user's corrections cell for cell (the first
+  replay finds one column more at the end than the phone did, a replay quirk).
+- **The plans were the model's minimum, and the model was the limit.** See pass 4
+  above: 9 mines became 6, and 7 became 6.
+
 ### Not yet verified
+
+- **The Mines lobby on the NAS, and with two real phones.** Tested end to end on the desk
+  with two client sessions and a local server, and on 2026-12-01 with the phone against a
+  local server and a second player run from the PC: hosting, the scan as the board, a
+  budget and a correction from the other player, the plan arriving once and staying, the
+  host passing on, and the phone as a player with no New round. The NAS server needs the
+  new image before a lobby can be hosted there.
+- **The budget search in the room, since it stopped giving up early.** On the 2026-11-30
+  wall at six mines the phone found a plan within budget in two searches of three; the
+  third came back seven mines, over, and that was the search deciding after a dozen
+  failures a thread that six could not be done, with half its time left. Fixed
+  ([below](#planning-to-a-budget)), and seen once on the phone since, against a local
+  server: six of six in two detonations, in 10.5 s. One run; the search is random. With
+  one white added the phone found none in two, and that one is right: forty seconds on
+  fifteen threads finds no six-mine plan in two, three or four detonations.
 
 - **The white/blue split in the room** beyond the first scan of 2026-11-14.
 - **The lit and curved-row changes of 2026-11-25 on the phone.** Measured on the replayed
   scans.
+- **Plans that depend on a ray carrying on through a fallen button, in the room.** The
+  practice game does it (`WebGameCrossCheckTest`); pass 4 relies on it.
 - **White balance itself** is still whatever the camera began with. A fixed preset for the
   colour frames would take the tint away at the source; it changes every colour the face
   vote sees, so it wants a visit to the room.
@@ -571,7 +647,8 @@ identical damage, cell for cell. It is the test that found the ordering bug abov
 
 ## Planning
 
-`BombPlanner` runs three passes, in order of what each can promise.
+`BombPlanner` runs three passes, in order of what each can promise, and the app a
+fourth after them.
 
 1. **Greedy, always.** Take the placement that removes the most hit points, repeat,
    detonate when nothing more helps. Its job is to guarantee there is an answer at all,
@@ -587,11 +664,48 @@ identical damage, cell for cell. It is the test that found the ordering bug abov
    wastes the budget that pass 1 already spent well.
 3. **Several detonations, bounded.** A cleared button turns black and stops blocking,
    so two small rounds can beat one large one. Beam search; not a proof.
+4. **On the real detonation** (`SimulatorSearch`). Passes 2 and 3 never plan a ray on
+   through a button that fell earlier in the same detonation, and that is where the
+   room's boards had mines to spare. This pass anneals over plans of one, two or three
+   detonations fired through `Detonation` itself, starting from the best plan so far
+   and trying one mine fewer at a time: a move puts a mine somewhere in sight of a
+   button, or a cell or two along, which is how a later ray's timing is tuned. The
+   restarts are independent, so they run on all but one of the phone's cores at once (six
+   at most), each with its own simulator. Every plan it returns is checked by
+   `Detonation.settled`, round by round. Since the lobby, the app plans only to a budget
+   (below), and sends nothing until the search is done.
 
-**There is no mine budget to set.** The room always admits a solution and the only
-useful answer is the cheapest one, so the planner is asked for a minimum rather than for
-something that fits a number the user typed in. It still needs *a* ceiling to bound its
-search, and the board supplies one: total remaining hit points. That cannot exclude a
+On the room's boards of 2026-11-30, as the user corrected them, passes 1-3 found 5, 9
+and 7 mines -- each the proven minimum of their model, an integer program agreed -- and
+the room ran out. Pass 4 finds 5, 6 and 6, in about two seconds on a desktop. On the
+practice game's nine levels it finds nothing below what passes 1-3 already reach.
+
+### Planning to a budget
+
+Since the lobby (2026-12-01) the room's mines for the round are set on the phone, and
+`BudgetPlanner` answers a different question: the fewest *detonations* those mines can
+clear the wall in. The passes above still run, but only for 1.5 s, as a plan to start from.
+On the 2026-11-30 wall they took the third of the time they were first given -- five
+seconds of fifteen -- every time, proving their model could do no better than nine,
+before the search found six in under a second.
+
+Then the search, held to the budget, restarts until the time is up rather than giving up
+on a size after a dozen failures a thread. That limit is right when looking for the
+fewest mines -- a size that keeps failing likely has no plan, and the time is better
+spent stopping -- but held to a budget, the size that is hard is the only one that
+matters, and the answer is final once sent. Measured on the 2026-11-30 wall at six mines,
+two threads standing in for the phone's six slower ones, ten different random searches:
+before, nine found six and one gave up at 7.4 s of 15 and said seven, over; after, all ten
+found six in two detonations, in about nine seconds. On one thread, six of six. With one
+more white on the wall, where no six-mine plan turns up in forty seconds on fifteen
+threads, it says so after the full fifteen -- and the cheapest it shows is now seven mines
+in one detonation rather than seven in three. `BudgetPlannerTest` holds the seed that gave
+up.
+
+**Without a budget**, as the planner was first used, the room always admits a solution and
+the only useful answer is the cheapest one, so the planner is asked for a minimum. It
+still needs *a* ceiling to bound its search, and the board supplies one: total remaining
+hit points. That cannot exclude a
 real solution, because the greedy pass only ever buys a placement that removes at least
 one hit point, so it terminates having spent at most that many mines, and every later
 pass is bounded below whatever greedy found.

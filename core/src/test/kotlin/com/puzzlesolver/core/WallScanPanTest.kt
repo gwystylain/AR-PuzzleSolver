@@ -31,11 +31,15 @@ class WallScanPanTest {
     private val width = 480
     private val height = 300
 
-    /** Every colour, a mine already placed, and lit buttons spread along the whole wall. */
+    /**
+     * Every colour the wall shows, and lit buttons spread along the whole of it. No
+     * magenta: the wall is scanned before any mine goes down, and it shows nothing else
+     * that colour.
+     */
     private val truth = BombBoard.parse(
         """
         ....W.........B......W..........R..........W.....B.........W....
-        .W.......R.........W.....X..........W..........W.......W........
+        .W.......R.........W.....W..........W..........W.......W........
         G.....B......W...........W....B..........R......W...........B...
         ...W.....W.......R...W.......W.....W..W.........R.....W.........
         ........B.....W.........B........W.........B..........W......W..
@@ -66,12 +70,8 @@ class WallScanPanTest {
         else -> null
     }
 
-    /**
-     * What the board should read back as: the truth, except the armed mine, which a scan
-     * reports as unknown -- the wall is scanned before any mine goes down, so magenta
-     * there is something the palette does not know, not a mine.
-     */
-    private val expected: String get() = truth.toString().trim().replace('X', '#')
+    /** What the board should read back as. */
+    private val expected: String get() = truth.toString().trim()
 
     /**
      * The middle of the room's wall, as the pan of 2026-11-07 showed it: a sparse row of
@@ -197,10 +197,7 @@ class WallScanPanTest {
         assertTrue(wall.endSeen)
         assertEquals(truth.cols, wall.cols)
         assertEquals(expected, wall.describe().trim())
-        assertTrue("the magenta button is called out", wall.warnings.any { it.contains("magenta") })
-        assertEquals(1, wall.unknownCount)
-        val armed = wall.toBombBoard()
-        assertEquals("and planned around like a hazard", Button.HAZARD, armed.kindAt(armed.index(25, 1)))
+        assertEquals(0, wall.unknownCount)
     }
 
     @Test

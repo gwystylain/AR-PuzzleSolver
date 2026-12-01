@@ -3,6 +3,8 @@ package com.puzzlesolver.spell.server
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
 import com.puzzlesolver.spell.JigsawBoard
+import com.puzzlesolver.spell.MinesBoard
+import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.SequenceBoard
 import com.puzzlesolver.spell.LetterMask
 import com.puzzlesolver.spell.Lexicon
@@ -280,6 +282,63 @@ class EndToEndTest {
         a.resetBoard()
         for (p in listOf(a, b)) {
             p.await("wiped") { st -> st.room?.let { r -> r.current && r.regions.all { it == null } } == true }
+        }
+    }
+
+    @Test
+    fun `mines through the phones - the host's scan, anyone's corrections and budget, the host's plan`() {
+        val s = server()
+        val a = session(s.port, game = Game.MINES)
+        val b = session(s.port, game = Game.MINES)
+        val id = a.hostLobby(GameMode.MINES)
+        b.joinLobby(id)
+        val wall = List(MinesBoard.ROWS) { if (it == 2) "GW.." else "...." }.joinToString("/")
+
+        b.setMinesBoard(wall) // not the host: the phone does not even ask
+        a.setMinesBoard(wall)
+        b.await("the scan") { it.room?.let { r -> r.minesCurrent && r.minesBoard == wall } == true }
+
+        b.setMinesCell(3, 2, 'B')
+        b.setBudget(4)
+        val fixed = MinesBoard.with(wall, 3, 2, 'B')
+        val seen = a.await("the correction and the budget") { st ->
+            st.room?.let { it.minesBoard == fixed && it.budget == 4 } == true
+        }.room!!
+        assertNull(seen.minesPlan)
+
+        a.setMinesPlan(MinesPlan(seen.minesRev, listOf(listOf(9)), "1 mine in 1 detonation"))
+        val planned = b.await("the plan") { it.room?.minesPlan != null }.room!!
+        assertEquals(listOf(listOf(9)), planned.minesPlan!!.rounds)
+
+        // A correction while the plan is up takes it down at once on the phone that made it.
+        b.setMinesCell(1, 2, '.')
+        assertNull(b.await("shown here") { it.room?.minesBoard == MinesBoard.with(fixed, 1, 2, '.') }.room!!.minesPlan)
+
+        // A new round: no board, no budget, no plan, anywhere.
+        a.setMinesBoard(null)
+        for (p in listOf(a, b)) {
+            p.await("a new round") { st -> st.room?.let { it.minesCurrent && it.minesBoard == null && it.budget == null } == true }
+        }
+    }
+
+    @Test
+    fun `a correction made while the link is down goes through once it is back`() {
+        val s = server()
+        val proxy = proxy(s)
+        val a = session(s.port, game = Game.MINES)
+        val b = session(proxy.port, game = Game.MINES)
+        val id = a.hostLobby(GameMode.MINES)
+        b.joinLobby(id)
+        val wall = List(MinesBoard.ROWS) { if (it == 2) "GW.." else "...." }.joinToString("/")
+        a.setMinesBoard(wall)
+        b.await("the scan") { it.room?.minesBoard == wall }
+
+        proxy.freeze()
+        b.setMinesCell(2, 4, 'R')
+        b.setBudget(7)
+        b.await("shown here") { it.room?.let { r -> r.budget == 7 && MinesBoard.at(r.minesBoard!!, 2, 4) == 'R' } == true }
+        a.await("arrived elsewhere", timeoutMillis = 10_000) { st ->
+            st.room?.let { r -> r.budget == 7 && MinesBoard.at(r.minesBoard!!, 2, 4) == 'R' } == true
         }
     }
 

@@ -346,6 +346,49 @@ class BombPlannerTest {
     }
 
     @Test
+    fun `searching the real detonation beats the model on the room's walls of 2026-11-30`() {
+        // Two boards read off the room, with the whites the user tapped in. The first
+        // three passes find nine and seven: the fewest for one detonation in which every
+        // ray stops at the first button in its way. But a button knocked down early in a
+        // detonation lets a later ray on through, and two detonations open lines the
+        // first could not use -- the room ran out of mines on these. Firing plans for
+        // real finds seven or fewer, and six or fewer.
+        val walls = listOf(
+            """
+            .......................W..........W..................W.R........
+            ................B.W...........................W.................
+            G............................W..................................
+            ....W....B...W....................W.......W........B...........W
+            ..................W....................................R........
+            .................W......W...............R......W........W.......
+            ...............W............B.........W.........RR..............
+            """ to 7,
+            """
+            .............W......W.R.........................................
+            ................................RW..............................
+            G...R............B.....................R........................
+            ...B........W.................W............W..B.........W.......
+            ...............W.....................W................W..R......
+            ...B...............................................W.W..........
+            ...............W...W.......W.........W.....W...............W....
+            """ to 6,
+        )
+        for ((text, most) in walls) {
+            val board = BombBoard.parse(text)
+            val before = BombPlanner(budget = board.remainingHitPoints).plan(board)
+            val modelOnly = (before as PlanOutcome.Found).plan.totalMines
+            val outcome = BombPlanner(budget = board.remainingHitPoints, simulatorSearch = true)
+                .plan(board, System.nanoTime() + 8_000_000_000L)
+            assertTrue("expected a plan, got $outcome", outcome is PlanOutcome.Found)
+            val plan = (outcome as PlanOutcome.Found).plan
+            assertPlanClearsBoard(board, plan)
+            println("$modelOnly mines on the model, ${plan.totalMines} in ${plan.roundCount} detonation(s) on the real one")
+            assertTrue("${plan.totalMines} mines, wanted at most $most", plan.totalMines <= most)
+            assertTrue(plan.totalMines < modelOnly)
+        }
+    }
+
+    @Test
     fun `a full-size board is planned inside the solver time budget`() {
         // The real room is about seven rows by a hundred columns, and the pipeline
         // gives the solver 12 ms a step. This checks the search returns something

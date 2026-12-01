@@ -7,6 +7,8 @@ import com.puzzlesolver.spell.GameMode
 import com.puzzlesolver.spell.JigsawBoard
 import com.puzzlesolver.spell.LobbyCode
 import com.puzzlesolver.spell.LobbySummary
+import com.puzzlesolver.spell.MinesBoard
+import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.PlayerState
 import com.puzzlesolver.spell.Protocol
 import com.puzzlesolver.spell.Rules
@@ -268,6 +270,72 @@ class SpellSession(
         publish()
     }
 
+    /**
+     * Mines, host only: the wall as this phone's scan read it, or null for a new round, which
+     * clears the budget with it. Shown here at once; kept and sent again until the server has it.
+     */
+    fun setMinesBoard(board: String?) = post {
+        if (!hostsWall()) return@post
+        if (board != null && !MinesBoard.isValid(board)) return@post
+        val change = PendingMinesBoard(++seq, board)
+        pendingMinesBoard = change
+        // Corrections to the board this replaces, and a budget for the round it ends, are moot.
+        pendingCells.clear()
+        if (board == null) pendingBudget = null
+        if (seated) {
+            send(ClientMessage.SetMinesBoard(change.seq, board))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /**
+     * Mines: the button at [col], [row] is really [kind], one of [MinesBoard.EDITABLE]. Anyone
+     * may; the green is left alone. Shown here at once and sent at once, like a slot.
+     */
+    fun setMinesCell(col: Int, row: Int, kind: Char) = post {
+        if (!onWall() || kind !in MinesBoard.EDITABLE) return@post
+        val board = shownMinesBoard() ?: return@post
+        val now = MinesBoard.at(board, col, row) ?: return@post
+        if (now == MinesBoard.GREEN) return@post
+        val change = PendingCell(++seq, col, row, kind)
+        pendingCells[row * MinesBoard.MAX_COLUMNS + col] = change
+        if (seated) {
+            send(ClientMessage.SetMinesCell(change.seq, col, row, kind.toString()))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /** Mines: the round's mines are [budget], or none is set. Anyone may. */
+    fun setBudget(budget: Int?) = post {
+        if (!onWall()) return@post
+        if (budget != null && budget !in MinesBoard.BUDGETS) return@post
+        val change = PendingBudget(++seq, budget)
+        pendingBudget = change
+        if (seated) {
+            send(ClientMessage.SetBudget(change.seq, budget))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /**
+     * Mines, host only: the plan for the board and budget at [MinesPlan.rev]. The newest is
+     * kept and sent again until the server has it; one for an older revision it drops.
+     */
+    fun setMinesPlan(plan: MinesPlan?) = post {
+        if (!hostsWall()) return@post
+        if (plan != null && !MinesBoard.isValid(plan)) return@post
+        val change = PendingPlan(++seq, plan)
+        pendingPlan = change
+        if (seated) {
+            send(ClientMessage.SetMinesPlan(change.seq, plan))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
     /** Host only: Sequence, wipe every number and the count; Jigsaw, every region. */
     fun resetBoard() = post {
         if (!hostsReset()) return@post
@@ -303,6 +371,16 @@ class SpellSession(
     private data class PendingSlot(val seq: Long, val value: Int?)
     private data class PendingCount(val seq: Long, val at: Int?)
     private data class PendingRegion(val seq: Long, val cells: String?)
+    private data class PendingMinesBoard(val seq: Long, val board: String?)
+    private data class PendingCell(val seq: Long, val col: Int, val row: Int, val kind: Char)
+    private data class PendingBudget(val seq: Long, val budget: Int?)
+    private data class PendingPlan(val seq: Long, val plan: MinesPlan?)
+
+    /** Mines: changes made here that the server has not yet acknowledged. */
+    private var pendingMinesBoard: PendingMinesBoard? = null
+    private val pendingCells = HashMap<Int, PendingCell>()
+    private var pendingBudget: PendingBudget? = null
+    private var pendingPlan: PendingPlan? = null
 
     /** Jigsaw: regions changed here that the server has not yet acknowledged, by region. */
     private val pendingRegions = HashMap<Int, PendingRegion>()
@@ -488,6 +566,12 @@ class SpellSession(
                 if (change.seq > ack) add(change.seq to ClientMessage.SetRegion(change.seq, region, change.cells))
             }
             pendingReset?.takeIf { it > ack }?.let { add(it to ClientMessage.ResetBoard(it)) }
+            pendingMinesBoard?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetMinesBoard(it.seq, it.board)) }
+            for (cell in pendingCells.values) {
+                if (cell.seq > ack) add(cell.seq to ClientMessage.SetMinesCell(cell.seq, cell.col, cell.row, cell.kind.toString()))
+            }
+            pendingBudget?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetBudget(it.seq, it.budget)) }
+            pendingPlan?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetMinesPlan(it.seq, it.plan)) }
         }
         for ((_, m) in unsent.sortedBy { it.first }) send(m)
         if (unsent.isNotEmpty()) changeSentAt = now()
@@ -496,11 +580,16 @@ class SpellSession(
 
     private fun state(message: ServerMessage.State) {
         if (game != Game.SPELLINATOR && message.mode.game != game) {
-            // A server from before Sequence, or Jigsaw, hosts a word lobby instead; there is
-            // no board in it.
+            // A server from before Sequence, Jigsaw or Mines hosts a word lobby instead;
+            // there is no board in it.
             send(ClientMessage.Leave)
             dropSeat()
-            notify("The server is older than ${if (game == Game.JIGSAW) "Jigsaw" else "Sequence"} and needs updating")
+            val name = when (game) {
+                Game.JIGSAW -> "Jigsaw"
+                Game.MINES -> "Mines lobbies"
+                else -> "Sequence"
+            }
+            notify("The server is older than $name and needs updating")
             send(ClientMessage.Browse(game))
             return
         }
@@ -517,11 +606,17 @@ class SpellSession(
         pendingRegions.values.removeAll { it.seq <= mine.ack }
         pendingCount?.let { if (mine.ack >= it.seq) pendingCount = null }
         pendingReset?.let { if (mine.ack >= it) pendingReset = null }
+        pendingMinesBoard?.let { if (mine.ack >= it.seq) pendingMinesBoard = null }
+        pendingCells.values.removeAll { it.seq <= mine.ack }
+        pendingBudget?.let { if (mine.ack >= it.seq) pendingBudget = null }
+        pendingPlan?.let { if (mine.ack >= it.seq) pendingPlan = null }
         // Counting is the host's; if that is no longer this phone, the server would refuse
         // these for ever, so they are dropped rather than resent.
         if (message.host != me) {
             pendingCount = null
             pendingReset = null
+            pendingMinesBoard = null
+            pendingPlan = null
         }
     }
 
@@ -648,6 +743,10 @@ class SpellSession(
         pendingRegions.clear()
         pendingCount = null
         pendingReset = null
+        pendingMinesBoard = null
+        pendingCells.clear()
+        pendingBudget = null
+        pendingPlan = null
         store.clear()
     }
 
@@ -686,6 +785,32 @@ class SpellSession(
 
     /** Jigsaw: seated in a lobby whose state has come, and which has a floor. */
     private fun onFloor(): Boolean = lobby != null && latest?.mode == GameMode.JIGSAW
+
+    /** Mines: seated in a lobby whose state has come, and which has a wall. */
+    private fun onWall(): Boolean = lobby != null && latest?.mode == GameMode.MINES
+
+    private fun hostsWall(): Boolean = onWall() && me != null && me == latest?.host
+
+    /** Mines: the board as the server has it, with this phone's changes it has yet to take in on top. */
+    private fun shownMinesBoard(): String? {
+        val replaced = pendingMinesBoard
+        var board = if (replaced != null) replaced.board else latest?.minesBoard
+        for (cell in pendingCells.values.sortedBy { it.seq }) {
+            board = board?.let { MinesBoard.with(it, cell.col, cell.row, cell.kind) }
+        }
+        return board
+    }
+
+    /** Mines: the budget as set here, or as the server has it; none once a new round is on its way. */
+    private fun shownBudget(): Int? {
+        pendingBudget?.let { return it.budget }
+        val replaced = pendingMinesBoard
+        if (replaced != null && replaced.board == null) return null
+        return latest?.budget
+    }
+
+    /** Mines: nothing of this phone's changes to the board or budget is still to reach the server. */
+    private fun minesCurrent(): Boolean = pendingMinesBoard == null && pendingCells.isEmpty() && pendingBudget == null
 
     /** The host of a lobby with something to reset: Sequence's board or Jigsaw's floor. */
     private fun hostsReset(): Boolean = (onBoard() || onFloor()) && me != null && me == latest?.host
@@ -755,6 +880,12 @@ class SpellSession(
                 pendingSlots.values.maxOfOrNull { it.seq } ?: 0,
                 pendingRegions.values.maxOfOrNull { it.seq } ?: 0,
                 maxOf(pendingCount?.seq ?: 0, pendingReset ?: 0),
+                maxOf(
+                    pendingMinesBoard?.seq ?: 0,
+                    pendingCells.values.maxOfOrNull { it.seq } ?: 0,
+                    pendingBudget?.seq ?: 0,
+                    pendingPlan?.seq ?: 0,
+                ),
             )
             val players = server?.players.orEmpty().map {
                 if (it.id == me) it.copy(letters = letters, online = seated) else it
@@ -786,6 +917,15 @@ class SpellSession(
                 counted = shownCount(),
                 regions = if (game == Game.JIGSAW) shownRegions() else emptyList(),
                 regionBy = if (game == Game.JIGSAW) shownRegionBy() else emptyList(),
+                minesBoard = if (game == Game.MINES) shownMinesBoard() else null,
+                minesRev = server?.minesRev ?: 0,
+                budget = if (game == Game.MINES) shownBudget() else null,
+                minesPlan = if (game == Game.MINES && minesCurrent()) {
+                    server?.minesPlan?.takeIf { it.rev == server.minesRev }
+                } else {
+                    null
+                },
+                minesCurrent = minesCurrent(),
             )
         }
         _state.value = SpellState(

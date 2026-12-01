@@ -255,7 +255,7 @@ class WallScanner(
         val kinds = ByteArray(cols * ROWS) { Button.UNSEEN.toByte() }
         val confidence = FloatArray(cols * ROWS)
         var strayGreens = 0
-        var magenta = 0
+        val magentaAt = ArrayList<Int>()
         val tinted = ArrayList<Tinted>()
         for (c in 0 until cols) {
             val column = evidence[green + c] ?: continue
@@ -268,14 +268,19 @@ class WallScanner(
                         strayGreens++
                         Button.OPAQUE
                     }
-                    // Magenta is an armed mine, and the wall is scanned before any mine
-                    // goes down, so whatever this is, it is not one. On 2026-11-07 it was
-                    // a pink-magenta button the palette had no name for; read as armed,
-                    // the planner fired straight through it. Unknown is planned around
-                    // as a hazard and shown as a question for the user to tap.
+                    // The wall shows only white, blue, red and the green: nothing on it is
+                    // magenta when it is scanned. A face read magenta is one the camera's
+                    // tint has pushed there. Far redder than any white -- the reds measure
+                    // four to ten in red over blue, the whites at most one -- it is red;
+                    // otherwise it is a white or a blue, for [splitWhiteBlue] to say which,
+                    // and unknown only if nothing settles it.
                     button == Button.MINE -> {
-                        magenta++
-                        Button.OPAQUE
+                        if (column[r].tints.isNotEmpty() && median(column[r].tints) >= RED_TINT) {
+                            Button.HAZARD
+                        } else {
+                            magentaAt.add(r * cols + c)
+                            Button.OPAQUE
+                        }
                     }
                     else -> button
                 }
@@ -292,9 +297,6 @@ class WallScanner(
             warnings.add("The green button read in row ${greenRow + 1}, not row ${GREEN_ROW + 1}.")
         }
         if (strayGreens > 0) warnings.add("$strayGreens other button(s) read green; marked unknown.")
-        if (magenta > 0) {
-            warnings.add("$magenta button(s) read magenta, which nothing on the wall is before a mine goes down; marked unknown.")
-        }
         val threshold = splitWhiteBlue(tinted.map { it.tint })
         if (threshold != null) {
             var changed = 0
@@ -314,13 +316,33 @@ class WallScanner(
                         "$changed read the other way by colour alone."
                 )
             }
-        } else if (tinted.size >= 2) {
-            val typical = median(tinted.map { it.tint })
-            if (typical in AMBIGUOUS_TINT_LOW..AMBIGUOUS_TINT_HIGH) {
-                warnings.add(
-                    "All ${tinted.size} white or blue buttons look alike, in a colour between the two; check them."
-                )
+        } else {
+            // No blues to measure against. A split vote with red over half its blue is
+            // still no blue -- no blue has come near that under any tint yet -- so it is
+            // the white the tint pushed toward magenta.
+            var whitened = 0
+            for (t in tinted) {
+                if (kinds[t.index].toInt() != Button.OPAQUE || t.tint < MAX_BLUE_TINT) continue
+                kinds[t.index] = Button.WHITE.toByte()
+                confidence[t.index] = SPLIT_CONFIDENCE
+                whitened++
             }
+            if (whitened > 0) {
+                warnings.add("$whitened button(s) read between white and magenta; read white, being too red for a blue.")
+            }
+            if (tinted.size >= 2) {
+                val typical = median(tinted.map { it.tint })
+                if (typical in AMBIGUOUS_TINT_LOW..AMBIGUOUS_TINT_HIGH) {
+                    warnings.add(
+                        "All ${tinted.size} white or blue buttons look alike, in a colour between the two; check them."
+                    )
+                }
+            }
+        }
+        // Counted after the split, which takes back the whites a tint had pushed to magenta.
+        val magenta = magentaAt.count { kinds[it].toInt() == Button.OPAQUE }
+        if (magenta > 0) {
+            warnings.add("$magenta button(s) read magenta, which nothing on the wall is; marked unknown.")
         }
         return ScannedWall(cols, ROWS, kinds, confidence, endCol != null, warnings)
     }
@@ -328,15 +350,25 @@ class WallScanner(
     private class Tinted(val index: Int, val tint: Float)
 
     /**
-     * Whether a cell is a white or a blue button as far as its colour vote goes -- or a
-     * split vote between the two, which the tint can settle. Needs at least one tint.
+     * Whether a cell is a white or a blue button as far as its colour vote goes, which the
+     * tint can then settle. Needs at least one tint.
+     *
+     * That includes a vote split between white, blue and magenta, or won by magenta: the
+     * wall has no magenta buttons, only white, blue, red and the green. On 2026-11-30 the
+     * locked white balance tinted the whites purple, (90, 85, 138): saturation 0.38, hue
+     * 250 -- nearer the magenta of an armed mine than the blue. Half their looks voted
+     * magenta, every one was marked unknown, and the user tapped thirteen across three
+     * scans back to white. Their red over blue, 0.63 to 0.79 against the blues' 0.19 to
+     * 0.28, is what tells them apart. A face as red as [RED_TINT] is a red, not a candidate.
      */
     private fun isWhiteOrBlue(e: Evidence, button: Int): Boolean {
         if (e.tints.isEmpty()) return false
         if (button == Button.WHITE || button == Button.BLUE) return true
-        if (button != Button.OPAQUE || e.lit <= e.unlit) return false
+        if (button != Button.OPAQUE && button != Button.MINE) return false
+        if (e.lit <= e.unlit) return false
         val total = e.face.sum()
-        return total > 0f && e.face[Button.WHITE] + e.face[Button.BLUE] >= WHITE_BLUE_SHARE * total
+        val whiteBlueMagenta = e.face[Button.WHITE] + e.face[Button.BLUE] + e.face[Button.MINE]
+        return total > 0f && whiteBlueMagenta >= WHITE_BLUE_SHARE * total && median(e.tints) < RED_TINT
     }
 
     /**
@@ -1398,8 +1430,14 @@ class WallScanner(
         private const val MIN_TINT_GAP = 1.25f
         private const val MAX_BLUE_TINT = 0.5f
 
-        /** A split vote of white against blue counts as one if the two hold this much of it. */
+        /** A split vote of white, blue and magenta counts as one if the three hold this much of it. */
         private const val WHITE_BLUE_SHARE = 0.8f
+
+        /**
+         * Red over blue at which a face read magenta is a red, not a tinted white or blue.
+         * Reds have measured 4 to 10, whites 0.27 to 1.
+         */
+        private const val RED_TINT = 2.0f
 
         /** Confidence given a button the split named when its own vote could not. */
         private const val SPLIT_CONFIDENCE = 0.5f

@@ -70,10 +70,28 @@ class ScannedWall(
      * ask about, the room always admits a solution, and the remaining hit points bound
      * the search without excluding one.
      */
-    fun plan(deadlineNanos: Long = Long.MAX_VALUE, maxRounds: Int = 3): PlanOutcome {
+    fun plan(
+        deadlineNanos: Long = Long.MAX_VALUE,
+        maxRounds: Int = 3,
+        simulatorSearch: Boolean = false,
+        stop: () -> Boolean = { false },
+    ): PlanOutcome {
+        val board = toBombBoard()
+        return BombPlanner(
+            budget = board.remainingHitPoints.coerceAtLeast(1),
+            maxRounds = maxRounds,
+            simulatorSearch = simulatorSearch,
+        ).plan(board, deadlineNanos, stop)
+    }
+
+    /**
+     * A plan with fewer mines than [plan], searched for on the real detonation until
+     * [deadlineNanos] or [stop]; null if none turned up. See [BombPlanner.improve].
+     */
+    fun improve(plan: BombPlan, deadlineNanos: Long, maxRounds: Int = 3, stop: () -> Boolean = { false }): BombPlan? {
         val board = toBombBoard()
         return BombPlanner(budget = board.remainingHitPoints.coerceAtLeast(1), maxRounds = maxRounds)
-            .plan(board, deadlineNanos)
+            .improve(board, plan, deadlineNanos, stop)
     }
 
     /** The compact text form [BombBoard.parse] reads, for logs and fixtures. */

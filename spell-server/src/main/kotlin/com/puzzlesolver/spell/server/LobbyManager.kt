@@ -10,6 +10,8 @@ import com.puzzlesolver.spell.Lexicon
 import com.puzzlesolver.spell.LobbyCode
 import com.puzzlesolver.spell.LobbySummary
 import com.puzzlesolver.spell.Matches
+import com.puzzlesolver.spell.MinesBoard
+import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.OneAndDone
 import com.puzzlesolver.spell.PlayerState
 import com.puzzlesolver.spell.Protocol
@@ -84,6 +86,24 @@ class LobbyManager(
 
         /** Jigsaw: who set each region last. */
         val regionBy = arrayOfNulls<Int>(JigsawBoard.REGIONS)
+
+        /** Mines: the wall as scanned and corrected; null before a scan. */
+        var minesBoard: String? = null
+
+        /** Mines: counts changes to the board and the budget, so a plan says which it answers. */
+        var minesRev = 0L
+
+        /** Mines: the round's mines; null until set. */
+        var budget: Int? = null
+
+        /** Mines: the host's plan for [minesRev]; null until one comes. */
+        var minesPlan: MinesPlan? = null
+
+        /** Mines: the board or the budget has changed, so whatever was planned is out of date. */
+        fun minesChanged() {
+            minesRev++
+            minesPlan = null
+        }
         val done: Boolean get() = mode == GameMode.ONE_AND_DONE && saved.size >= Rules.ONE_AND_DONE_WORDS
 
         /** Called whenever a seat is given up, so the lobby is never left without a host. */
@@ -178,6 +198,27 @@ class LobbyManager(
                     }
                 }
                 is ClientMessage.SetRegion -> setRegion(peer, message)
+                is ClientMessage.SetMinesBoard -> if (boardHost(peer, "sends the scan", GameMode.MINES)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        lobby.minesBoard = message.board
+                        // No board is a new round: its mines are the next round's to set.
+                        if (message.board == null) lobby.budget = null
+                        lobby.minesChanged()
+                        log.info("lobby {}: {}", lobby.id, if (message.board == null) "new round" else "board scanned")
+                    }
+                }
+                is ClientMessage.SetMinesCell -> setMinesCell(peer, message)
+                is ClientMessage.SetBudget -> setBudget(peer, message)
+                is ClientMessage.SetMinesPlan -> if (boardHost(peer, "plans", GameMode.MINES)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        val plan = message.plan
+                        // Planned for a board or budget since changed: nobody should see it.
+                        // And the first plan for the board and budget as they stand is the
+                        // one: the team may be pressing it already, so a second never
+                        // replaces it. (A change of board or budget clears it.)
+                        if (plan == null || (plan.rev == lobby.minesRev && lobby.minesPlan == null)) lobby.minesPlan = plan
+                    }
+                }
                 is ClientMessage.Ping, is ClientMessage.Jumble -> Unit
             }
         }
@@ -361,6 +402,30 @@ class LobbyManager(
         }
     }
 
+    /** Mines: anyone seated corrects any button but the green, on a board there is. */
+    private fun setMinesCell(peer: Peer, message: ClientMessage.SetMinesCell) {
+        val seat = seats[peer] ?: return error(peer, ErrorCode.NOT_IN_LOBBY, "join a lobby first")
+        if (seat.lobby.mode != GameMode.MINES) return error(peer, ErrorCode.BAD_REQUEST, "this lobby has no wall")
+        change(peer, message.seq) { lobby, _ ->
+            val board = lobby.minesBoard ?: return@change
+            val now = MinesBoard.at(board, message.col, message.row) ?: return@change
+            if (now == MinesBoard.GREEN || now == message.kind[0]) return@change
+            lobby.minesBoard = MinesBoard.with(board, message.col, message.row, message.kind[0])
+            lobby.minesChanged()
+        }
+    }
+
+    /** Mines: anyone seated sets the round's mines, or clears them. */
+    private fun setBudget(peer: Peer, message: ClientMessage.SetBudget) {
+        val seat = seats[peer] ?: return error(peer, ErrorCode.NOT_IN_LOBBY, "join a lobby first")
+        if (seat.lobby.mode != GameMode.MINES) return error(peer, ErrorCode.BAD_REQUEST, "this lobby has no wall")
+        change(peer, message.seq) { lobby, _ ->
+            if (lobby.budget == message.budget) return@change
+            lobby.budget = message.budget
+            lobby.minesChanged()
+        }
+    }
+
     /**
      * Whether [peer] hosts a lobby playing one of [modes], so may do what only its host [does];
      * says why not when not.
@@ -432,8 +497,8 @@ class LobbyManager(
     private fun stateOf(lobby: Lobby): String {
         val each = lobby.players.values.map { LetterMask.of(it.letters) }.toIntArray()
         val everyone = each.fold(0) { m, p -> m or p }
-        if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW) {
-            // Numbers or a floor, not letters: there are no words to look for.
+        if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW || lobby.mode == GameMode.MINES) {
+            // Numbers, a floor or a wall, not letters: there are no words to look for.
         } else if (lobby.mode == GameMode.ONE_AND_DONE) {
             // Worked out only when the host submits: see [solve].
             if (everyone == 0 || lobby.done) lobby.letGo()
@@ -474,6 +539,10 @@ class LobbyManager(
                 counted = lobby.counted,
                 regions = if (lobby.mode == GameMode.JIGSAW) lobby.regions.toList() else emptyList(),
                 regionBy = if (lobby.mode == GameMode.JIGSAW) lobby.regionBy.toList() else emptyList(),
+                minesBoard = lobby.minesBoard,
+                minesRev = lobby.minesRev,
+                budget = lobby.budget,
+                minesPlan = lobby.minesPlan,
             ),
         )
     }

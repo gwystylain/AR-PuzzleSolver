@@ -61,6 +61,13 @@ sealed interface PlanOutcome {
  *    line that did not exist, so two small rounds can beat one large one. The space
  *    of useful first rounds is far too large to enumerate, so this is a beam search.
  *
+ * 4. **On the real detonation, if asked for** ([simulatorSearch]). Passes 2 and 3 reason
+ *    with a model that credits each ray to the first button in its way, and so never
+ *    plan a ray on through a button that fell earlier in the same detonation. That is
+ *    where the room's boards had mines to spare: [SimulatorSearch] anneals over plans
+ *    fired for real, on several threads, for one mine fewer at a time until the time
+ *    is up. It never proves anything, so it runs last, on whatever time is left.
+ *
  * The candidate sets come from [LineOfSight], which is optimistic and therefore a
  * superset of what can really hit a button. That is what keeps pass 2 complete: a
  * mine the real mechanics allow to hit a target is always in that target's candidate
@@ -72,6 +79,9 @@ class BombPlanner(
     val maxRounds: Int = 3,
     val beamWidth: Int = 12,
     val nodeCap: Long = 8_000_000,
+    /** Pass 4: search the real detonation for fewer mines, on the time that is left. */
+    val simulatorSearch: Boolean = false,
+    val searchThreads: Int = SimulatorSearch.defaultThreads(),
 ) {
     private class OutOfBudget : RuntimeException(null, null, false, false)
 
@@ -87,9 +97,18 @@ class BombPlanner(
     private var deadline = Long.MAX_VALUE
     private var ranOut = false
 
-    fun plan(board: BombBoard, deadlineNanos: Long = Long.MAX_VALUE): PlanOutcome {
+    fun plan(board: BombBoard, deadlineNanos: Long = Long.MAX_VALUE, stop: () -> Boolean = { false }): PlanOutcome {
         nodes = 0
-        deadline = deadlineNanos
+        // With pass 4 to run, passes 1-3 get half the time at most. Left to themselves on
+        // a hard board they spend all of it proving their model can do no better -- on
+        // 2026-11-30's nine-mine wall, eight seconds of it -- and pass 4, which found six
+        // there in two, never got a turn.
+        val now = System.nanoTime()
+        deadline = if (simulatorSearch && deadlineNanos != Long.MAX_VALUE && deadlineNanos > now) {
+            now + (deadlineNanos - now) / 2
+        } else {
+            deadlineNanos
+        }
         ranOut = false
 
         if (board.hasUnseen()) {
@@ -160,6 +179,15 @@ class BombPlanner(
             }
         }
 
+        // Pass 4 -- fewer still, on the real detonation, with whatever time is left.
+        val found = bestRounds
+        if (simulatorSearch && found != null && bestMines > floor) {
+            SimulatorSearch(board, searchThreads).below(found, floor, maxRounds, deadlineNanos, stop)?.let {
+                bestRounds = it
+                bestMines = it.sumOf { r -> r.mines.size }
+            }
+        }
+
         val rounds = bestRounds
         return when {
             rounds != null -> PlanOutcome.Found(BombPlan(rounds, provenMinimal = bestMines == floor))
@@ -178,6 +206,19 @@ class BombPlanner(
             ranOut -> PlanOutcome.Unfinished("search hit its time or node limit", null)
             else -> PlanOutcome.Unfinished("no plan found within the search limits", null)
         }
+    }
+
+    /**
+     * Pass 4 alone: a plan for [board] with fewer mines than [plan], found on the real
+     * detonation before [deadlineNanos] or [stop], or null if there was none to find in
+     * the time. For a caller that shows the first answer at once and improves it after.
+     */
+    fun improve(board: BombBoard, plan: BombPlan, deadlineNanos: Long, stop: () -> Boolean = { false }): BombPlan? {
+        val floor = lowerBound(board)
+        if (plan.totalMines <= floor) return null
+        val better = SimulatorSearch(board, searchThreads)
+            .below(plan.rounds, floor, maxRounds, deadlineNanos, stop) ?: return null
+        return BombPlan(better, provenMinimal = better.sumOf { it.mines.size } == floor)
     }
 
     /**

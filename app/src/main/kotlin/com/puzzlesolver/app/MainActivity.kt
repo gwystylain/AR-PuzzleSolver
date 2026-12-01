@@ -55,6 +55,7 @@ import com.puzzlesolver.app.jigsaw.JigsawController
 import com.puzzlesolver.app.spell.SpellController
 import com.puzzlesolver.app.spot.SpotController
 import com.puzzlesolver.app.mines.MinesController
+import com.puzzlesolver.app.mines.MinesLobbyPlanner
 import com.puzzlesolver.app.link.LinkController
 import com.puzzlesolver.app.ui.LandingScreen
 import com.puzzlesolver.app.ui.LinkScreen
@@ -181,6 +182,9 @@ class MainActivity : ComponentActivity() {
      * Rescan is how it is thrown away.
      */
     private lateinit var mines: MinesController
+
+    /** Mines: on the host's phone, plans the lobby's board within its budget for everyone. */
+    private lateinit var minesPlanner: MinesLobbyPlanner
 
     /** Link: the wall read in one pan while it is lit, and the pairs' pressing order. Kept like Mines'. */
     private lateinit var link: LinkController
@@ -596,6 +600,9 @@ class MainActivity : ComponentActivity() {
         jigsaw = JigsawController(this)
         mines = MinesController(this) { pipeline.tuning() }
         pipeline.minesFrames = mines::onFrame
+        // The host's scan goes to its Mines lobby; the host's phone plans it for everyone.
+        mines.onScanned = { wall -> spell.setMinesBoard(MinesLobbyPlanner.boardText(wall)) }
+        minesPlanner = MinesLobbyPlanner(publish = { spell.setMinesPlan(it) }, record = { mines.record(it) })
         link = LinkController(this) { pipeline.tuning() }
         pipeline.linkFrames = link::onFrame
 
@@ -622,6 +629,7 @@ class MainActivity : ComponentActivity() {
                 val jigsawPhotos by jigsaw.state.collectAsState()
                 val spotState by spot.state.collectAsState()
                 val minesState by mines.state.collectAsState()
+                val minesLobby by spell.mines.collectAsState()
                 val linkState by link.state.collectAsState()
                 // Mines is held sideways, whatever the rotation lock says. The wall is 7
                 // buttons by 64: sideways the camera sees about 15 columns at a time
@@ -639,6 +647,14 @@ class MainActivity : ComponentActivity() {
                         ActivityInfo.SCREEN_ORIENTATION_FULL_USER
                     }
                 }
+                // Mines is played as a lobby: its session is open while Mines is on screen,
+                // and every change to the lobby goes to the planner, which on the host's
+                // phone works the plan out for everyone. Leaving keeps the seat for a while.
+                val minesInPlay = uiState.isMinesMode && !showLanding && !cameraFree
+                LaunchedEffect(minesInPlay) {
+                    if (minesInPlay) spell.openMines() else spell.closeMines()
+                }
+                LaunchedEffect(minesLobby.room) { minesPlanner.onRoom(minesLobby.room) }
                 // Back from the HUD or a guide goes to the landing page, which is the
                 // one place a room is picked: there is no menu to swipe in any more.
                 BackHandler(enabled = !showLanding) { showLanding = true }
@@ -805,12 +821,27 @@ class MainActivity : ComponentActivity() {
                             // Camera behind it while aiming and scanning; the answer covers it.
                             {
                                 MinesScreen(
-                                    state = minesState,
+                                    scan = minesState,
+                                    lobby = minesLobby,
+                                    server = spellServer,
+                                    onHost = { spell.hostMines() },
+                                    onJoin = { spell.joinMines(it) },
+                                    onLeave = {
+                                        spell.leaveMines()
+                                        mines.rescan()
+                                    },
                                     onScan = { mines.startScan() },
                                     onFinish = { mines.finishScan() },
-                                    onRescan = { mines.rescan() },
-                                    onCorrect = { col, row -> mines.correctCell(col, row) },
+                                    onCancelScan = { mines.rescan() },
+                                    onNewRound = {
+                                        mines.rescan()
+                                        spell.setMinesBoard(null)
+                                    },
+                                    onCell = { col, row, kind -> spell.setMinesCell(col, row, kind) },
+                                    onBudget = { spell.setBudget(it) },
                                     onNudgeLattice = { mines.nudgeLattice(it) },
+                                    onDismissNotice = { spell.dismissMinesNotice(it) },
+                                    onSetServer = { spell.setServer(it) },
                                 )
                             }
                         } else if (uiState.isLinkMode) {
@@ -1096,6 +1127,7 @@ class MainActivity : ComponentActivity() {
         spot.release()
         jigsaw.release()
         mines.release()
+        minesPlanner.release()
         link.release()
         probe?.close()
         pipeline.release()

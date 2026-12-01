@@ -126,9 +126,9 @@ class ProtocolTest {
         assertEquals(ClientMessage.Browse(Game.SEQUENCE), Protocol.decodeClient("""{"t":"browse","game":"sequence"}"""))
         assertEquals(Game.SEQUENCE, GameMode.SEQUENCE.game)
         assertEquals(Game.JIGSAW, GameMode.JIGSAW.game)
-        assertTrue(
-            GameMode.entries.filter { it != GameMode.SEQUENCE && it != GameMode.JIGSAW }.all { it.game == Game.SPELLINATOR },
-        )
+        assertEquals(Game.MINES, GameMode.MINES.game)
+        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES)
+        assertTrue(GameMode.entries.filter { it !in boards }.all { it.game == Game.SPELLINATOR })
     }
 
     @Test
@@ -282,7 +282,32 @@ class ProtocolTest {
             List(Rules.MAX_WORDS) { "ABCDEFGH" }, 40_000,
         )
         val bytes = Protocol.encode(state).length
-        assertTrue(bytes < 5_000, "a full update is $bytes bytes")
+        // Four packets at a typical 1,400-byte MTU. The board games' empty fields ride along.
+        assertTrue(bytes < 5_200, "a full update is $bytes bytes")
+    }
+
+    @Test
+    fun `mines messages name a real button, a colour the wall has, and a budget of at least one`() {
+        val wall = List(MinesBoard.ROWS) { if (it == 2) "GWBR#." else "......" }.joinToString("/")
+        assertTrue(MinesBoard.isValid(wall))
+        assertNull(ClientMessage.SetMinesBoard(1, wall).problem())
+        assertNull(ClientMessage.SetMinesBoard(1, null).problem())
+        assertNotNull(ClientMessage.SetMinesBoard(1, "GW/B.").problem(), "seven rows")
+        assertNotNull(ClientMessage.SetMinesBoard(1, wall.replace('B', 'X')).problem(), "no magenta on the wall")
+        for (kind in "WBR.") assertNull(ClientMessage.SetMinesCell(1, 3, 2, kind.toString()).problem())
+        assertNotNull(ClientMessage.SetMinesCell(1, 3, 2, "X").problem(), "a tap never makes magenta")
+        assertNotNull(ClientMessage.SetMinesCell(1, 3, 2, "G").problem(), "nor a green")
+        assertNotNull(ClientMessage.SetMinesCell(1, 3, MinesBoard.ROWS, "W").problem())
+        assertNull(ClientMessage.SetBudget(1, 1).problem())
+        assertNull(ClientMessage.SetBudget(1, null).problem())
+        assertNotNull(ClientMessage.SetBudget(1, 0).problem())
+        assertNull(ClientMessage.SetMinesPlan(1, MinesPlan(3, listOf(listOf(0, 9), listOf(4)))).problem())
+        assertNotNull(ClientMessage.SetMinesPlan(1, MinesPlan(3, listOf(listOf(-1)))).problem())
+        assertEquals("GBBR#.", MinesBoard.with(wall, 1, 2, 'B').split('/')[2])
+        assertEquals('G', MinesBoard.at(MinesBoard.with(wall, 0, 2, 'W'), 0, 2), "the green stays")
+        assertEquals(listOf('W', 'B', 'R', '.', 'W'), listOf('.', 'W', 'B', 'R', '#').map { MinesBoard.next(it) })
+        val plan = ClientMessage.SetMinesPlan(2, MinesPlan(5, listOf(listOf(1), listOf(9)), "x", within = false))
+        assertEquals(plan, Protocol.decodeClient(Protocol.encode(plan)))
     }
 
     @Test

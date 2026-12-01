@@ -77,6 +77,22 @@ data class Room(
     val regions: List<String?> = emptyList(),
     /** Jigsaw: who read each region, by player number. */
     val regionBy: List<Int?> = emptyList(),
+    /**
+     * Mines: the wall as scanned and corrected, [com.puzzlesolver.spell.MinesBoard]'s text,
+     * with this phone's corrections shown before the server has them; null before a scan.
+     */
+    val minesBoard: String? = null,
+    /** Mines: the server's revision of the board and budget, which a plan names. */
+    val minesRev: Long = 0,
+    /** Mines: the round's mines, as set here or as the server has them; null until set. */
+    val budget: Int? = null,
+    /**
+     * Mines: the plan for the board and budget on screen, or null -- none yet, or this phone
+     * has changes the server has not taken in, which make whatever it has out of date.
+     */
+    val minesPlan: com.puzzlesolver.spell.MinesPlan? = null,
+    /** Mines: the board and budget on screen are the server's, with nothing of this phone's still to go. */
+    val minesCurrent: Boolean = true,
 ) {
     /** Every letter anyone in the lobby has, as a [LetterMask]. */
     val everyone: Int get() = players.fold(LetterMask.of(letters)) { m, p -> m or LetterMask.of(p.letters) }

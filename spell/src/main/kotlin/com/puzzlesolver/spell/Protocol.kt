@@ -139,6 +139,37 @@ sealed interface ClientMessage {
     @SerialName("region")
     data class SetRegion(val seq: Long, val region: Int, val cells: String? = null) : ClientMessage
 
+    /**
+     * Mines, from the host only: the wall as their scan read it, [MinesBoard]'s text, or null
+     * for a new round -- which clears the budget and the plan with the board.
+     */
+    @Serializable
+    @SerialName("mines_board")
+    data class SetMinesBoard(val seq: Long, val board: String? = null) : ClientMessage
+
+    /**
+     * Mines: the button at [col], [row] is really [kind], one of [MinesBoard.EDITABLE]. Anyone
+     * in the lobby may correct any button but the green; one button at a time, so two players
+     * correcting different buttons at once both stand.
+     */
+    @Serializable
+    @SerialName("mines_cell")
+    data class SetMinesCell(val seq: Long, val col: Int, val row: Int, val kind: String) : ClientMessage
+
+    /** Mines: the room gives this many mines for the round, or none is set yet. Anyone sets it. */
+    @Serializable
+    @SerialName("budget")
+    data class SetBudget(val seq: Long, val budget: Int? = null) : ClientMessage
+
+    /**
+     * Mines, from the host only: the plan for the board and budget at [MinesPlan.rev], or
+     * none. Kept only while that is still the lobby's; a plan for a board since corrected is
+     * dropped.
+     */
+    @Serializable
+    @SerialName("mines_plan")
+    data class SetMinesPlan(val seq: Long, val plan: MinesPlan? = null) : ClientMessage
+
     /** Echoed straight back as [ServerMessage.Pong], to time the round trip and prove the link is alive. */
     @Serializable
     @SerialName("ping")
@@ -199,6 +230,27 @@ sealed interface ClientMessage {
             seq < 0 -> "bad seq"
             region !in 0 until JigsawBoard.REGIONS -> "bad region"
             cells != null && !JigsawBoard.isValid(cells) -> "bad grid"
+            else -> null
+        }
+        is SetMinesBoard -> when {
+            seq < 0 -> "bad seq"
+            board != null && !MinesBoard.isValid(board) -> "bad board"
+            else -> null
+        }
+        is SetMinesCell -> when {
+            seq < 0 -> "bad seq"
+            row !in 0 until MinesBoard.ROWS || col !in 0 until MinesBoard.MAX_COLUMNS -> "bad cell"
+            kind.length != 1 || kind[0] !in MinesBoard.EDITABLE -> "a button is black, white, blue or red"
+            else -> null
+        }
+        is SetBudget -> when {
+            seq < 0 -> "bad seq"
+            budget != null && budget !in MinesBoard.BUDGETS -> "the budget is ${MinesBoard.BUDGETS.first}-${MinesBoard.BUDGETS.last}"
+            else -> null
+        }
+        is SetMinesPlan -> when {
+            seq < 0 -> "bad seq"
+            plan != null && !MinesBoard.isValid(plan) -> "bad plan"
             else -> null
         }
     }
@@ -265,6 +317,17 @@ sealed interface ServerMessage {
         val regions: List<String?> = emptyList(),
         /** Jigsaw: who set each region last, by player number; null beside a region not set. */
         val regionBy: List<Int?> = emptyList(),
+        /** Mines: the wall as scanned and corrected, [MinesBoard]'s text; null before a scan. */
+        val minesBoard: String? = null,
+        /**
+         * Mines: counts every change to the board or the budget, so a plan says which it
+         * answers. A plan for an earlier one is never kept.
+         */
+        val minesRev: Long = 0,
+        /** Mines: the round's mines, or null until someone sets it. Nothing is planned without one. */
+        val budget: Int? = null,
+        /** Mines: the host's plan for [minesRev], or null while there is none yet. */
+        val minesPlan: MinesPlan? = null,
     ) : ServerMessage
 
     /** You have left; you are browsing again. */
@@ -336,6 +399,13 @@ enum class GameMode {
      */
     @SerialName("jigsaw")
     JIGSAW,
+
+    /**
+     * The wall of buttons: the host scans it, everyone sees the plan and corrects the board,
+     * and anyone sets the round's mines. Listed apart. See [MinesBoard].
+     */
+    @SerialName("mines")
+    MINES,
     ;
 
     /** Whose lobby list a lobby playing this appears in. */
@@ -343,6 +413,7 @@ enum class GameMode {
         get() = when (this) {
             SEQUENCE -> Game.SEQUENCE
             JIGSAW -> Game.JIGSAW
+            MINES -> Game.MINES
             else -> Game.SPELLINATOR
         }
 }
@@ -361,6 +432,9 @@ enum class Game {
 
     @SerialName("jigsaw")
     JIGSAW,
+
+    @SerialName("mines")
+    MINES,
 }
 
 /**
@@ -448,6 +522,97 @@ object JigsawBoard {
     fun rows(cells: String): List<String> = if (cells.isEmpty()) emptyList() else cells.split(ROW_BREAK)
 }
 
+/**
+ * The board of a Mines lobby: the wall of buttons, [ROWS] high, as the host's scan read it
+ * and the lobby has corrected it.
+ *
+ * Its rows top to bottom joined by [ROW_BREAK], every row the same length, each button one of
+ * [CELLS]: unlit `.`, the green `G` the count starts from, white `W` (one hit), blue `B` (two),
+ * red `R` (never to be hit), or `#` for one the scan could not read. The wall has nothing else
+ * -- no magenta: mines are not on it when it is scanned -- so a correction sets one of
+ * [EDITABLE], and the green is never changed.
+ */
+object MinesBoard {
+    const val ROWS = 7
+
+    /** The wall is 64 columns; this leaves room for a scan that counted a few too many. */
+    const val MAX_COLUMNS = 96
+
+    const val CELLS = ".GWBR#"
+    const val EDITABLE = ".WBR"
+    const val GREEN = 'G'
+    const val ROW_BREAK = '/'
+
+    /** The mines a round can give. */
+    val BUDGETS: IntRange = 1..99
+
+    /** The most detonations a plan may have, and mines in all. */
+    const val MAX_ROUNDS = 8
+    const val MAX_MINES = 99
+
+    fun isValid(board: String): Boolean {
+        val rows = board.split(ROW_BREAK)
+        if (rows.size != ROWS) return false
+        val width = rows[0].length
+        if (width == 0 || width > MAX_COLUMNS) return false
+        return rows.all { row -> row.length == width && row.all { it in CELLS } }
+    }
+
+    fun isValid(plan: MinesPlan): Boolean =
+        plan.rev >= 0 && plan.rounds.size <= MAX_ROUNDS && plan.rounds.sumOf { it.size } <= MAX_MINES &&
+            plan.rounds.all { round -> round.all { it in 0 until ROWS * MAX_COLUMNS } } &&
+            plan.note.length <= MAX_NOTE
+
+    /** Columns of a valid board. */
+    fun columns(board: String): Int = board.indexOf(ROW_BREAK).let { if (it < 0) board.length else it }
+
+    /** The button at [col], [row] of a valid board, or null outside it. */
+    fun at(board: String, col: Int, row: Int): Char? {
+        val cols = columns(board)
+        if (col !in 0 until cols || row !in 0 until ROWS) return null
+        return board[row * (cols + 1) + col]
+    }
+
+    /** [board] with the button at [col], [row] made [kind]; unchanged outside it, or at the green. */
+    fun with(board: String, col: Int, row: Int, kind: Char): String {
+        val cols = columns(board)
+        if (col !in 0 until cols || row !in 0 until ROWS) return board
+        val i = row * (cols + 1) + col
+        if (board[i] == GREEN) return board
+        return board.substring(0, i) + kind + board.substring(i + 1)
+    }
+
+    /** The next colour a tap gives a button: black, white, blue, red, round again. Unknown starts at white. */
+    fun next(kind: Char): Char = when (kind) {
+        '.' -> 'W'
+        'W' -> 'B'
+        'B' -> 'R'
+        'R' -> '.'
+        else -> 'W'
+    }
+
+    const val MAX_NOTE = 200
+}
+
+/**
+ * A Mines plan: [rounds] of mines, each a list of buttons as `row * columns + column`, to be
+ * pressed and then green, one detonation after another. [rev] is the [ServerMessage.State.minesRev]
+ * of the board and budget it was planned for. [note] says what it is, as the planner put it.
+ *
+ * Only ever the planner's last word for that board and budget. A plan the team has started
+ * pressing must not change under them, so nothing provisional is sent: the lobby shows that a
+ * plan is being worked out until this arrives, and the server keeps the first plan for a
+ * revision, never a second.
+ */
+@Serializable
+data class MinesPlan(
+    val rev: Long,
+    val rounds: List<List<Int>>,
+    val note: String = "",
+    /** It fits the budget. False for the cheapest plan found when none did, shown for what it is. */
+    val within: Boolean = true,
+)
+
 /** The rule of a Tic-Tac-Toe lobby. */
 object TicTacToe {
     /** A word must have at least one of these, as a [LetterMask]. */
@@ -493,7 +658,8 @@ object ErrorCode {
     const val ALREADY_IN_LOBBY = "already_in_lobby"
     /**
      * Only a One and Done 2.0 lobby's host saves its words, only a Sequence lobby's host counts
-     * or resets, and only a Jigsaw lobby's host resets.
+     * or resets, only a Jigsaw lobby's host resets, and only a Mines lobby's host sends the
+     * board and the plan.
      */
     const val NOT_HOST = "not_host"
 }

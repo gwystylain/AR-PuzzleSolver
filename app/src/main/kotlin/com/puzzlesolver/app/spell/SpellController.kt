@@ -8,6 +8,7 @@ import android.util.Log
 import com.puzzlesolver.app.BuildConfig
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
+import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.client.JumbleSession
 import com.puzzlesolver.spell.client.JumbleState
 import com.puzzlesolver.spell.client.ServerAddress
@@ -70,6 +71,14 @@ class SpellController(context: Context) {
     private val _jigsaw = MutableStateFlow(SpellState())
     val jigsaw: StateFlow<SpellState> = _jigsaw.asStateFlow()
 
+    /**
+     * Mines: the wall of buttons, played as a lobby -- the host scans, everyone sees the plan.
+     * Its own session and seat on the same server, as Jigsaw has.
+     */
+    private val minesPrefs: SharedPreferences = app.getSharedPreferences("mines", Context.MODE_PRIVATE)
+    private val _mines = MutableStateFlow(SpellState())
+    val mines: StateFlow<SpellState> = _mines.asStateFlow()
+
     /** The server in use: the one set in the app, else the one built in, else none. */
     private val _server = MutableStateFlow(prefs.getString(KEY_SERVER, null) ?: builtIn())
     val server: StateFlow<String?> = _server.asStateFlow()
@@ -107,8 +116,12 @@ class SpellController(context: Context) {
     private var jigsawMirror: Job? = null
     private var jigsawOpen = false
 
+    private var minesSession: SpellSession? = null
+    private var minesMirror: Job? = null
+    private var minesOpen = false
+
     /** The network is watched while any of the rooms is open. */
-    private val anyOpen: Boolean get() = open || jumbleOpen || sequenceOpen || jigsawOpen
+    private val anyOpen: Boolean get() = open || jumbleOpen || sequenceOpen || jigsawOpen || minesOpen
 
     fun open() {
         if (open) return
@@ -166,15 +179,31 @@ class SpellController(context: Context) {
         watchNetwork(anyOpen)
     }
 
+    fun openMines() {
+        if (minesOpen) return
+        minesOpen = true
+        minesFor(_server.value)?.start()
+        watchNetwork(true)
+    }
+
+    fun closeMines() {
+        if (!minesOpen) return
+        minesOpen = false
+        minesSession?.stop()
+        watchNetwork(anyOpen)
+    }
+
     fun release() {
         close()
         closeJumble()
         closeSequence()
         closeJigsaw()
+        closeMines()
         session?.close()
         jumbleSession?.close()
         sequenceSession?.close()
         jigsawSession?.close()
+        minesSession?.close()
         scope.cancel()
     }
 
@@ -223,6 +252,12 @@ class SpellController(context: Context) {
             _jigsaw.value = SpellState()
             val nextJigsaw = jigsawFor(base)
             if (jigsawOpen) nextJigsaw?.start()
+            minesSession?.close()
+            minesSession = null
+            minesMirror?.cancel()
+            _mines.value = SpellState()
+            val nextMines = minesFor(base)
+            if (minesOpen) nextMines?.start()
         }
         return null
     }
@@ -255,6 +290,15 @@ class SpellController(context: Context) {
     fun setRegion(region: Int, cells: String?) = jigsawSession?.setRegion(region, cells)
     fun resetJigsaw() = jigsawSession?.resetBoard()
     fun dismissJigsawNotice(id: Long) = jigsawSession?.dismissNotice(id)
+
+    fun hostMines() = minesSession?.host(GameMode.MINES)
+    fun joinMines(lobby: String) = minesSession?.join(lobby)
+    fun leaveMines() = minesSession?.leave()
+    fun setMinesBoard(board: String?) = minesSession?.setMinesBoard(board)
+    fun setMinesCell(col: Int, row: Int, kind: Char) = minesSession?.setMinesCell(col, row, kind)
+    fun setBudget(budget: Int?) = minesSession?.setBudget(budget)
+    fun setMinesPlan(plan: MinesPlan?) = minesSession?.setMinesPlan(plan)
+    fun dismissMinesNotice(id: Long) = minesSession?.dismissNotice(id)
 
     fun typeJumble(letter: Char) = jumbleSession?.type(letter)
     fun backspaceJumble() = jumbleSession?.backspace()
@@ -304,6 +348,22 @@ class SpellController(context: Context) {
         return created
     }
 
+    private fun minesFor(base: String?): SpellSession? {
+        if (base == null) return null
+        minesSession?.let { if (it.server == base) return it }
+        val created = SpellSession(
+            base,
+            http,
+            PrefsStore(minesPrefs),
+            log = { Log.i(MINES_TAG, it) },
+            game = Game.MINES,
+        )
+        minesSession = created
+        minesMirror?.cancel()
+        minesMirror = scope.launch { created.state.collect { _mines.value = it } }
+        return created
+    }
+
     private fun jumbleFor(base: String?): JumbleSession? {
         if (base == null) return null
         jumbleSession?.let { if (it.server == base) return it }
@@ -332,6 +392,7 @@ class SpellController(context: Context) {
                 jumbleSession?.reconnectNow()
                 sequenceSession?.reconnectNow()
                 jigsawSession?.reconnectNow()
+                minesSession?.reconnectNow()
             }
         }
 
@@ -343,6 +404,7 @@ class SpellController(context: Context) {
             jumbleSession?.networkLost()
             sequenceSession?.networkLost()
             jigsawSession?.networkLost()
+            minesSession?.networkLost()
         }
     }
 
@@ -403,6 +465,7 @@ class SpellController(context: Context) {
         const val TAG = "Spellinator"
         const val SEQUENCE_TAG = "Sequence"
         const val JIGSAW_TAG = "Jigsaw"
+        const val MINES_TAG = "MinesLobby"
         const val KEY_SERVER = "server"
         const val KEY_VARIANT = "mode.variant"
         /** Before Tic-Tac-Toe, when One and Done was the only variant; read once and dropped. */

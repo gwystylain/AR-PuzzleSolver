@@ -5,20 +5,12 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.puzzlesolver.app.frame.CameraTuning
 import com.puzzlesolver.core.image.RgbImage
-import com.puzzlesolver.core.puzzle.bombs.BombPlan
-import com.puzzlesolver.core.puzzle.bombs.PlanOutcome
 import com.puzzlesolver.core.puzzle.bombs.ScannedWall
 import com.puzzlesolver.core.puzzle.bombs.WallScanner
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.PrintWriter
 import java.text.SimpleDateFormat
@@ -31,18 +23,19 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * One go at the mines wall: aim at the green button, pan the wall, get the answer.
+ * The host's scan of the mines wall: aim at the green button, pan the wall, and hand the
+ * board read to the lobby ([onScanned]). Everything after that -- the corrections, the
+ * budget, the plan -- belongs to the lobby, and every phone in it sees the same; see
+ * [MinesLobbyPlanner] and docs/BOMB_PUZZLE.md.
  *
  * The answer used to be drawn on the wall through ARCore, which meant reading the wall at
  * the exposure ARCore chose and holding the phone up to it while pressing buttons. Now
- * the wall is read once, in one pan, into a board of the app's own, and the plan is drawn
- * on that board. See [WallScanner] for the pan and docs/BOMB_PUZZLE.md for the why.
+ * the wall is read once, in one pan, into a board of the app's own. See [WallScanner] for
+ * the pan.
  *
  * Frames arrive on the pipeline's solver thread through [onFrame], and the scanner lives
- * on that thread alone. Everything the screen asks for -- start, finish, cancel, a cell
- * corrected by hand -- is either a flag that thread picks up on its next frame, or work
- * that never touches the scanner at all. Planning runs on its own worker: a whole wall is
- * a few hundred milliseconds of search, and the camera should not stop for it.
+ * on that thread alone. Everything the screen asks for -- start, finish, cancel -- is a
+ * flag that thread picks up on its next frame.
  *
  * Each scan is written to the phone under `files/mines/<date-time>/`: the frames it read,
  * at the size it read them (`frames.txt` says which was which), what the scanner made of
@@ -54,7 +47,7 @@ class MinesController(
     /** The live camera's dials, when there is a camera. */
     private val tuning: () -> CameraTuning?,
 ) {
-    enum class Phase { AIMING, SCANNING, PLANNING, DONE }
+    enum class Phase { AIMING, SCANNING, DONE }
 
     data class State(
         val phase: Phase = Phase.AIMING,
@@ -65,16 +58,19 @@ class MinesController(
         val greenFound: Boolean = false,
         /** The wall as read: growing while scanning, final once done. */
         val wall: ScannedWall? = null,
-        val plan: BombPlan? = null,
-        /** One line on the plan, or why there is none. */
-        val planSummary: String? = null,
         /** What the camera is doing for both kinds of frame. */
         val camera: String = "",
         val lostTrack: Boolean = false,
     )
 
     private val app = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * Hears each finished scan, on the solver thread: the host's phone sends it to the lobby.
+     * Set once by the activity.
+     */
+    @Volatile
+    var onScanned: ((ScannedWall) -> Unit)? = null
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -107,13 +103,6 @@ class MinesController(
     private var autoLattice = true
 
     /**
-     * Bumped whenever the board being planned changes or is thrown away. A plan that
-     * finishes for an older one is dropped rather than shown against the wrong board.
-     */
-    @Volatile
-    private var planGeneration = 0
-
-    /**
      * Frames are written off the solver thread, two at a time; a full queue skips the
      * frame, never waits. Two, because every frame is now written at full size, and one
      * writer encoding 960x540 JPEGs falls behind twenty frames a second.
@@ -134,46 +123,44 @@ class MinesController(
         Log.i(TAG, "scan requested")
     }
 
-    /** Ends the scan where it is and plans what was read. */
+    /** Ends the scan where it is and sends what was read. */
     fun finishScan() {
         if (_state.value.phase == Phase.SCANNING) finishRequested.set(true)
     }
 
-    /** Back to aiming, whatever was happening: a scan, a plan, or the answer. */
+    /** Back to aiming, whatever was happening: a scan, or one done. */
     fun rescan() {
-        planGeneration++
         cancelRequested.set(true)
         _state.update { State(camera = it.camera) }
         Log.i(TAG, "rescan")
     }
 
     /**
-     * Cycles one cell through the colours a button can be, for a cell the scan got
-     * wrong, and plans again. The green is the anchor and is left alone.
-     */
-    fun correctCell(col: Int, row: Int) {
-        val s = _state.value
-        val wall = s.wall ?: return
-        if (s.phase != Phase.DONE && s.phase != Phase.PLANNING) return
-        val current = wall.kindAt(col, row)
-        if (current == com.puzzlesolver.core.puzzle.bombs.Button.GREEN) return
-        val next = CYCLE[(CYCLE.indexOf(current) + 1) % CYCLE.size]
-        val corrected = wall.withKind(col, row, next)
-        Log.i(TAG, "cell ${col + 1},${row + 1} set by hand: ${name(current)} -> ${name(next)}")
-        scanDir?.let { dir -> appendBoard(dir, "corrected ${col + 1},${row + 1} to ${name(next)}", corrected, null) }
-        plan(corrected)
-    }
-
-    /**
-     * Shows [wall] as though it had just been scanned, and plans it. For looking at the
-     * answer away from the wall: there is no other way to get a board on screen. Kept out
-     * of every scan's folder, so a board typed in is never filed with one read off a wall.
+     * Takes [wall] as though it had just been scanned, and hands it on. For trying the lobby
+     * away from the wall: there is no other way to get a board into it. Kept out of every
+     * scan's folder, so a board typed in is never filed with one read off a wall.
      */
     fun showBoard(wall: ScannedWall) {
         cancelRequested.set(true)
         scanDir = null
         Log.i(TAG, "board shown by hand: ${wall.cols} columns")
-        plan(wall)
+        _state.update { it.copy(phase = Phase.DONE, wall = wall) }
+        onScanned?.invoke(wall)
+    }
+
+    /**
+     * Adds [text] to the last scan's `board.txt`: the lobby's corrections and plans, so a
+     * scan's folder says what was done with it.
+     */
+    fun record(text: String) {
+        val dir = scanDir ?: return
+        boardWriter.execute {
+            try {
+                File(dir, "board.txt").appendText(text.trimEnd() + "\n\n")
+            } catch (e: Exception) {
+                Log.w(TAG, "could not write the board", e)
+            }
+        }
     }
 
     /** Hands the lattice exposure to the user, or back to the scan. */
@@ -183,7 +170,6 @@ class MinesController(
     }
 
     fun release() {
-        scope.cancel()
         writer.shutdown()
         boardWriter.shutdown()
     }
@@ -263,9 +249,10 @@ class MinesController(
                 return
             }
             Log.i(TAG, "scan ${if (done) "reached the end" else "finished by hand"}: ${result.cols} columns")
-            scanDir?.let { appendBoard(it, if (done) "scanned to the end" else "finished by hand", result, null) }
+            scanDir?.let { appendBoard(it, if (done) "scanned to the end" else "finished by hand", result) }
             closeFrames()
-            plan(result)
+            _state.update { it.copy(phase = Phase.DONE, wall = result) }
+            onScanned?.invoke(result)
         }
     }
 
@@ -352,33 +339,6 @@ class MinesController(
         }
     }
 
-    // --- Planning ----------------------------------------------------------------
-
-    private fun plan(wall: ScannedWall) {
-        val generation = ++planGeneration
-        _state.update { it.copy(phase = Phase.PLANNING, wall = wall, plan = null, planSummary = "Working out the fewest mines...") }
-        scope.launch {
-            val outcome = withContext(Dispatchers.Default) {
-                wall.plan(System.nanoTime() + PLAN_BUDGET_NANOS)
-            }
-            if (generation != planGeneration) return@launch
-            val summary = when (outcome) {
-                is PlanOutcome.Found -> {
-                    val p = outcome.plan
-                    "${p.totalMines} mine${if (p.totalMines == 1) "" else "s"} in ${p.roundCount} " +
-                        "detonation${if (p.roundCount == 1) "" else "s"}" +
-                        if (p.provenMinimal) " (fewest possible)" else " (fewest found)"
-                }
-                is PlanOutcome.Impossible -> "No plan: ${outcome.reason}. Check the board against the wall."
-                is PlanOutcome.Unfinished -> "No plan yet: ${outcome.reason}."
-            }
-            val plan = (outcome as? PlanOutcome.Found)?.plan
-            Log.i(TAG, "plan: $summary")
-            scanDir?.let { dir -> appendBoard(dir, "plan: $summary", wall, plan) }
-            _state.update { it.copy(phase = Phase.DONE, wall = wall, plan = plan, planSummary = summary) }
-        }
-    }
-
     // --- Keeping the scan --------------------------------------------------------------
 
     private fun openScan() {
@@ -452,18 +412,11 @@ class MinesController(
         scanText = null
     }
 
-    private fun appendBoard(dir: File, heading: String, wall: ScannedWall, plan: BombPlan?) {
+    private fun appendBoard(dir: File, heading: String, wall: ScannedWall) {
         val text = buildString {
             appendLine("== $heading")
             append(wall.describe())
             wall.warnings.forEach { appendLine("warning: $it") }
-            plan?.rounds?.forEachIndexed { n, round ->
-                appendLine(
-                    "round ${n + 1}: " + round.mines.sorted().joinToString { m ->
-                        "${m % wall.cols + 1},${m / wall.cols + 1}"
-                    }
-                )
-            }
             appendLine()
         }
         boardWriter.execute {
@@ -482,25 +435,11 @@ class MinesController(
         return "colour ${t.describeRequest().substringBefore(" + lattice")} (got ${t.reported.describe()})  ·  $lattice"
     }
 
-    private fun name(button: Int): String = com.puzzlesolver.core.puzzle.bombs.Button.name(button)
-
     private companion object {
         const val TAG = "MinesController"
 
-        /** What a tap on a cell steps through. Green is the anchor and not on it. */
-        val CYCLE = intArrayOf(
-            com.puzzlesolver.core.puzzle.bombs.Button.EMPTY,
-            com.puzzlesolver.core.puzzle.bombs.Button.WHITE,
-            com.puzzlesolver.core.puzzle.bombs.Button.BLUE,
-            com.puzzlesolver.core.puzzle.bombs.Button.HAZARD,
-            com.puzzlesolver.core.puzzle.bombs.Button.MINE,
-        )
-
         /** How often the growing board is handed to the screen while scanning. */
         const val SNAPSHOT_NANOS = 400_000_000L
-
-        /** Long enough for the exact pass on a whole wall; the greedy answer is there in milliseconds. */
-        const val PLAN_BUDGET_NANOS = 6_000_000_000L
 
         const val STEER_INTERVAL_NANOS = 1_500_000_000L
         const val AIM_WINDOW_NANOS = 2_000_000_000L
