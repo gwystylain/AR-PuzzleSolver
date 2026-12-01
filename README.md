@@ -91,9 +91,12 @@ drawn anywhere on it.
   See [docs/TERMINAL_PUZZLE.md](docs/TERMINAL_PUZZLE.md).
 - **Link** — the Gems and Mines buttons lit in 3x3 panels, two bands of them, every
   pattern twice; press a panel and then its twin, and the whole wall goes dark at the first
-  press. Tap Scan at one end and pan to the other; the app pairs every panel and shows the
-  shortest order to press the pairs in, stepped through one pair at a time. Any number of
-  pairs -- the practice game has 14 or 16, the room's easier levels 8 or 12. See
+  press. Played as a lobby: the host taps Scan at one end and pans to the other, the app
+  pairs every panel, and every phone in the lobby gets its own panels to press -- alone the
+  shortest walk; two players split every pair; three or more, the host walks one panel of
+  each pair from an end while the rest take the twins in turn, each warned when it is not
+  their turn and shown their next panel. The host steps through one pair at a time. Any
+  number of pairs -- the practice game has 14 or 16, the room's easier levels 8 or 12. See
   [docs/LINK_PUZZLE.md](docs/LINK_PUZZLE.md).
 
 **Spot** is a fourth camera room, and not a wall at all: a screen shows one picture after
@@ -184,13 +187,14 @@ the probe that isolates it, and what would have to change are in
 the exposure plumbing have all been exercised on a CPH2655, and **Terminal has been run
 there end to end** — 32 displays found, the two lowest numbers outlined on the right
 panels, the ranking steady on every heartbeat — against the reference clip played back on
-a monitor. Nothing has yet been pointed at the room's Link wall.
+a monitor. Link was scanned in the room on 2026-11-30 and read and paired the wall well;
+its team plans have not been played there yet.
 
-- `./gradlew :core:test` — 298 tests, 298 passing, including a whole terminal wall read
+- `./gradlew :core:test` — 310 tests, 310 passing, including a whole terminal wall read
   off a real frame and nine rounds of Spot
 - `./gradlew :app:testDebugUnitTest` — 62 tests, 62 passing (camera tuning, the
   auto-exposure loop and the preview geometry, all pure state machines and maths)
-- `./gradlew :spell:test :spell-client:test :spell-server:test` — 118 tests, 118 passing
+- `./gradlew :spell:test :spell-client:test :spell-server:test` — 162 tests, 162 passing
   (one more skips unless pointed at a deployed server), including the phone's connection
   code against the real lobby server through a proxy that drops and stalls connections
 - `./gradlew :app:assembleDebug` — succeeds, zero compiler warnings, ~10 MB debug APK
@@ -267,7 +271,8 @@ core/                      pure JVM, no Android -- unit-testable in milliseconds
     terminal/              the number wall, also read per frame with no pose
                            -- see docs/TERMINAL_PUZZLE.md
     link/                  the panel wall: read in one pan, paired, and the shortest
-                           walk through the pairs -- see docs/LINK_PUZZLE.md
+                           walk through the pairs, alone or split between a team
+                           -- see docs/LINK_PUZZLE.md
     strategy/              the orange-tile rooms, Strategy and Gridlock: bundled stages,
                            the pressing-order search and the split between players, no
                            camera -- see docs/STRATEGY_PUZZLE.md

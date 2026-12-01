@@ -45,6 +45,8 @@ import com.puzzlesolver.core.puzzle.bombs.BombAdapter
 import com.puzzlesolver.core.puzzle.bombs.ScannedWall
 import com.puzzlesolver.core.puzzle.gems.GemColour
 import com.puzzlesolver.core.puzzle.gems.GemPattern
+import com.puzzlesolver.core.puzzle.link.LinkColour
+import com.puzzlesolver.core.puzzle.link.LinkPanel
 import com.puzzlesolver.core.puzzle.link.LinkScanner
 import com.puzzlesolver.core.puzzle.link.LinkWall
 import com.puzzlesolver.core.puzzle.spot.SpotFinder
@@ -57,6 +59,7 @@ import com.puzzlesolver.app.spot.SpotController
 import com.puzzlesolver.app.mines.MinesController
 import com.puzzlesolver.app.mines.MinesLobbyPlanner
 import com.puzzlesolver.app.link.LinkController
+import com.puzzlesolver.app.link.LinkLobbyPlanner
 import com.puzzlesolver.app.ui.LandingScreen
 import com.puzzlesolver.app.ui.LinkScreen
 import com.puzzlesolver.app.ui.PuzzleSolverTheme
@@ -186,8 +189,11 @@ class MainActivity : ComponentActivity() {
     /** Mines: on the host's phone, plans the lobby's board within its budget for everyone. */
     private lateinit var minesPlanner: MinesLobbyPlanner
 
-    /** Link: the wall read in one pan while it is lit, and the pairs' pressing order. Kept like Mines'. */
+    /** Link: the wall read in one pan while it is lit, on the host's phone. Kept like Mines'. */
     private lateinit var link: LinkController
+
+    /** Link: on the host's phone, works out who in the lobby presses what. */
+    private lateinit var linkPlanner: LinkLobbyPlanner
 
     /** A guide, Spellinator, Jumble, Sequence, Jigsaw or Simon Says is up, so the camera is off. */
     private val cameraFree: Boolean
@@ -421,6 +427,16 @@ class MainActivity : ComponentActivity() {
                     Log.w(TAG, "debug: link board not read: ${e.message}")
                 }
             }
+            // The Link lobby: host one, and step the host's plan.
+            if (intent.getBooleanExtra("linkhost", false)) {
+                spell.hostLink()
+                Log.i(TAG, "debug: link host")
+            }
+            if (intent.hasExtra("linkstep")) {
+                val step = intent.getIntExtra("linkstep", 0)
+                spell.setLinkStep(step)
+                Log.i(TAG, "debug: link step $step")
+            }
             // A board to show as the answer, rows separated by '/', in board.txt's letters:
             // the answer screen can then be looked at without a wall to scan.
             intent.getStringExtra("minesboard")?.let { rows ->
@@ -605,6 +621,13 @@ class MainActivity : ComponentActivity() {
         minesPlanner = MinesLobbyPlanner(publish = { spell.setMinesPlan(it) }, record = { mines.record(it) })
         link = LinkController(this) { pipeline.tuning() }
         pipeline.linkFrames = link::onFrame
+        // Link likewise: the host's scan goes to its lobby, and the host's phone works out
+        // who presses what for whoever is in it.
+        linkPlanner = LinkLobbyPlanner(publish = { spell.setLinkPlan(it) }, record = { link.record(it) })
+        link.onScanned = { wall ->
+            linkPlanner.scanned(wall)
+            spell.setLinkBoard(LinkLobbyPlanner.boardText(wall))
+        }
 
         glView = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
@@ -631,6 +654,7 @@ class MainActivity : ComponentActivity() {
                 val minesState by mines.state.collectAsState()
                 val minesLobby by spell.mines.collectAsState()
                 val linkState by link.state.collectAsState()
+                val linkLobby by spell.link.collectAsState()
                 // Mines is held sideways, whatever the rotation lock says. The wall is 7
                 // buttons by 64: sideways the camera sees about 15 columns at a time
                 // against 9 upright, each stays in view nearly twice as long, and twice
@@ -655,6 +679,12 @@ class MainActivity : ComponentActivity() {
                     if (minesInPlay) spell.openMines() else spell.closeMines()
                 }
                 LaunchedEffect(minesLobby.room) { minesPlanner.onRoom(minesLobby.room) }
+                // And Link, the same way.
+                val linkInPlay = uiState.isLinkMode && !showLanding && !cameraFree
+                LaunchedEffect(linkInPlay) {
+                    if (linkInPlay) spell.openLink() else spell.closeLink()
+                }
+                LaunchedEffect(linkLobby.room) { linkPlanner.onRoom(linkLobby.room) }
                 // Back from the HUD or a guide goes to the landing page, which is the
                 // one place a room is picked: there is no menu to swipe in any more.
                 BackHandler(enabled = !showLanding) { showLanding = true }
@@ -848,15 +878,27 @@ class MainActivity : ComponentActivity() {
                             // Like Mines: the camera behind it while scanning, the answer over it.
                             {
                                 LinkScreen(
-                                    state = linkState,
+                                    scan = linkState,
+                                    lobby = linkLobby,
+                                    server = spellServer,
+                                    onHost = { spell.hostLink() },
+                                    onJoin = { spell.joinLink(it) },
+                                    onLeave = {
+                                        spell.leaveLink()
+                                        link.rescan()
+                                    },
                                     onScan = { link.startScan() },
                                     onFinish = { link.finishScan() },
-                                    onRescan = { link.rescan() },
-                                    onCorrect = { panel, cell -> link.correctCell(panel, cell) },
-                                    onNext = { link.nextStep() },
-                                    onBack = { link.previousStep() },
-                                    onJump = { link.jumpToPanel(it) },
+                                    onCancelScan = { link.rescan() },
+                                    onRescan = {
+                                        link.rescan()
+                                        spell.setLinkBoard(null)
+                                    },
+                                    onCorrect = { panel, cell -> correctLink(linkLobby.room?.linkBoard, panel, cell) },
+                                    onStep = { spell.setLinkStep(it) },
                                     onNudgeExposure = { link.nudgeExposure(it) },
+                                    onDismissNotice = { spell.dismissLinkNotice(it) },
+                                    onSetServer = { spell.setServer(it) },
                                 )
                             }
                         } else null,
@@ -1129,6 +1171,7 @@ class MainActivity : ComponentActivity() {
         mines.release()
         minesPlanner.release()
         link.release()
+        linkPlanner.release()
         probe?.close()
         pipeline.release()
         pipeline.frameSource.get()?.close()
@@ -1149,6 +1192,20 @@ class MainActivity : ComponentActivity() {
         probe = p
         p.run(id, micros * 1000L, iso)
         glView.postDelayed({ toast(p.result) }, 3000)
+    }
+
+    /**
+     * Link, the host's Fix: steps one button of one panel of the lobby's [board] through the
+     * five colours, and sends the board corrected -- everyone sees it, and it is planned again.
+     */
+    private fun correctLink(board: String?, panel: Int, cell: Int) {
+        val wall = board?.let { runCatching { LinkWall.parse(it) }.getOrNull() } ?: return
+        if (panel !in wall.panels.indices || cell !in 0 until LinkPanel.CELLS) return
+        val now = wall.panels[panel].cells[cell]
+        val next = (now + 1).mod(LinkColour.COUNT)
+        linkPlanner.corrected(panel, cell, next)
+        link.record("corrected ${wall.label(panel)} button ${cell + 1}: ${LinkColour.name(now)} -> ${LinkColour.name(next)}\n")
+        spell.setLinkBoard(LinkLobbyPlanner.boardText(wall.withCell(panel, cell, next)))
     }
 
     /**

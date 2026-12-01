@@ -127,7 +127,8 @@ class ProtocolTest {
         assertEquals(Game.SEQUENCE, GameMode.SEQUENCE.game)
         assertEquals(Game.JIGSAW, GameMode.JIGSAW.game)
         assertEquals(Game.MINES, GameMode.MINES.game)
-        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES)
+        assertEquals(Game.LINK, GameMode.LINK.game)
+        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK)
         assertTrue(GameMode.entries.filter { it !in boards }.all { it.game == Game.SPELLINATOR })
     }
 
@@ -284,6 +285,25 @@ class ProtocolTest {
         val bytes = Protocol.encode(state).length
         // Four packets at a typical 1,400-byte MTU. The board games' empty fields ride along.
         assertTrue(bytes < 5_200, "a full update is $bytes bytes")
+    }
+
+    @Test
+    fun `link messages carry a board of whole rows, a plan for seated players, and a step`() {
+        val wall = listOf("RGB.P?Y", "RGB.PPY", "RGB.PPY").joinToString("/")
+        assertTrue(LinkBoard.isValid(wall))
+        assertNull(ClientMessage.SetLinkBoard(1, wall).problem())
+        assertNull(ClientMessage.SetLinkBoard(1, null).problem())
+        assertNotNull(ClientMessage.SetLinkBoard(1, "RGB/RG").problem(), "rows the same length")
+        assertNotNull(ClientMessage.SetLinkBoard(1, wall.replace('P', 'W')).problem(), "five colours")
+        val plan = LinkPlan(4, listOf(1, 3), listOf(LinkTurn(0, 1, 3)), "two")
+        assertNull(ClientMessage.SetLinkPlan(1, plan).problem())
+        assertNotNull(ClientMessage.SetLinkPlan(1, plan.copy(turns = listOf(LinkTurn(0, 1, 2)))).problem(), "a player not in the plan")
+        assertNotNull(ClientMessage.SetLinkPlan(1, plan.copy(players = listOf(1, 1))).problem(), "a player twice")
+        assertNotNull(ClientMessage.SetLinkPlan(1, plan.copy(turns = listOf(LinkTurn(-1, 1, 1)))).problem())
+        assertNull(ClientMessage.SetLinkStep(1, 0).problem())
+        assertNotNull(ClientMessage.SetLinkStep(1, -1).problem())
+        val message = ClientMessage.SetLinkPlan(2, plan)
+        assertEquals(message, Protocol.decodeClient(Protocol.encode(message)))
     }
 
     @Test

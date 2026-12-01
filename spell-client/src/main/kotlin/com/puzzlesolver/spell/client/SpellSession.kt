@@ -7,6 +7,8 @@ import com.puzzlesolver.spell.GameMode
 import com.puzzlesolver.spell.JigsawBoard
 import com.puzzlesolver.spell.LobbyCode
 import com.puzzlesolver.spell.LobbySummary
+import com.puzzlesolver.spell.LinkBoard
+import com.puzzlesolver.spell.LinkPlan
 import com.puzzlesolver.spell.MinesBoard
 import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.PlayerState
@@ -336,6 +338,51 @@ class SpellSession(
         publish()
     }
 
+    /**
+     * Link, host only: the wall as this phone's scan read it or its host corrected it, or null
+     * for a new round. Whatever was planned and stepped through goes with the old board.
+     * Shown here at once; kept and sent again until the server has it.
+     */
+    fun setLinkBoard(board: String?) = post {
+        if (!hostsLink()) return@post
+        if (board != null && !LinkBoard.isValid(board)) return@post
+        val change = PendingLinkBoard(++seq, board)
+        pendingLinkBoard = change
+        pendingLinkPlan = null
+        pendingLinkStep = null
+        if (seated) {
+            send(ClientMessage.SetLinkBoard(change.seq, board))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /** Link, host only: who presses what for the board at [LinkPlan.rev]. The newest is kept and resent. */
+    fun setLinkPlan(plan: LinkPlan?) = post {
+        if (!hostsLink()) return@post
+        if (plan != null && !LinkBoard.isValid(plan)) return@post
+        val change = PendingLinkPlan(++seq, plan)
+        pendingLinkPlan = change
+        if (seated) {
+            send(ClientMessage.SetLinkPlan(change.seq, plan))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /** Link, host only: the pair being pressed now. Shown here at once, like the count. */
+    fun setLinkStep(step: Int) = post {
+        if (!hostsLink()) return@post
+        if (step !in 0..LinkBoard.MAX_TURNS) return@post
+        val change = PendingLinkStep(++seq, step)
+        pendingLinkStep = change
+        if (seated) {
+            send(ClientMessage.SetLinkStep(change.seq, step))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
     /** Host only: Sequence, wipe every number and the count; Jigsaw, every region. */
     fun resetBoard() = post {
         if (!hostsReset()) return@post
@@ -375,6 +422,14 @@ class SpellSession(
     private data class PendingCell(val seq: Long, val col: Int, val row: Int, val kind: Char)
     private data class PendingBudget(val seq: Long, val budget: Int?)
     private data class PendingPlan(val seq: Long, val plan: MinesPlan?)
+    private data class PendingLinkBoard(val seq: Long, val board: String?)
+    private data class PendingLinkPlan(val seq: Long, val plan: LinkPlan?)
+    private data class PendingLinkStep(val seq: Long, val step: Int)
+
+    /** Link: the host's changes that the server has not yet acknowledged. */
+    private var pendingLinkBoard: PendingLinkBoard? = null
+    private var pendingLinkPlan: PendingLinkPlan? = null
+    private var pendingLinkStep: PendingLinkStep? = null
 
     /** Mines: changes made here that the server has not yet acknowledged. */
     private var pendingMinesBoard: PendingMinesBoard? = null
@@ -572,6 +627,9 @@ class SpellSession(
             }
             pendingBudget?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetBudget(it.seq, it.budget)) }
             pendingPlan?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetMinesPlan(it.seq, it.plan)) }
+            pendingLinkBoard?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkBoard(it.seq, it.board)) }
+            pendingLinkPlan?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkPlan(it.seq, it.plan)) }
+            pendingLinkStep?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkStep(it.seq, it.step)) }
         }
         for ((_, m) in unsent.sortedBy { it.first }) send(m)
         if (unsent.isNotEmpty()) changeSentAt = now()
@@ -587,6 +645,7 @@ class SpellSession(
             val name = when (game) {
                 Game.JIGSAW -> "Jigsaw"
                 Game.MINES -> "Mines lobbies"
+                Game.LINK -> "Link lobbies"
                 else -> "Sequence"
             }
             notify("The server is older than $name and needs updating")
@@ -610,6 +669,9 @@ class SpellSession(
         pendingCells.values.removeAll { it.seq <= mine.ack }
         pendingBudget?.let { if (mine.ack >= it.seq) pendingBudget = null }
         pendingPlan?.let { if (mine.ack >= it.seq) pendingPlan = null }
+        pendingLinkBoard?.let { if (mine.ack >= it.seq) pendingLinkBoard = null }
+        pendingLinkPlan?.let { if (mine.ack >= it.seq) pendingLinkPlan = null }
+        pendingLinkStep?.let { if (mine.ack >= it.seq) pendingLinkStep = null }
         // Counting is the host's; if that is no longer this phone, the server would refuse
         // these for ever, so they are dropped rather than resent.
         if (message.host != me) {
@@ -617,6 +679,9 @@ class SpellSession(
             pendingReset = null
             pendingMinesBoard = null
             pendingPlan = null
+            pendingLinkBoard = null
+            pendingLinkPlan = null
+            pendingLinkStep = null
         }
     }
 
@@ -747,6 +812,9 @@ class SpellSession(
         pendingCells.clear()
         pendingBudget = null
         pendingPlan = null
+        pendingLinkBoard = null
+        pendingLinkPlan = null
+        pendingLinkStep = null
         store.clear()
     }
 
@@ -811,6 +879,31 @@ class SpellSession(
 
     /** Mines: nothing of this phone's changes to the board or budget is still to reach the server. */
     private fun minesCurrent(): Boolean = pendingMinesBoard == null && pendingCells.isEmpty() && pendingBudget == null
+
+    /** Link: seated in a lobby whose state has come, and which has a wall of panels. */
+    private fun onLink(): Boolean = lobby != null && latest?.mode == GameMode.LINK
+
+    private fun hostsLink(): Boolean = onLink() && me != null && me == latest?.host
+
+    /** Link: the board as set here, or as the server has it. */
+    private fun shownLinkBoard(): String? {
+        pendingLinkBoard?.let { return it.board }
+        return latest?.linkBoard
+    }
+
+    /** Link: the plan for the board on screen -- none while a board of this phone's is on its way. */
+    private fun shownLinkPlan(): LinkPlan? {
+        if (pendingLinkBoard != null) return null
+        pendingLinkPlan?.let { return it.plan }
+        val server = latest ?: return null
+        return server.linkPlan?.takeIf { it.rev == server.linkRev }
+    }
+
+    private fun shownLinkStep(): Int {
+        pendingLinkStep?.let { return it.step }
+        if (pendingLinkBoard != null) return 0
+        return latest?.linkStep ?: 0
+    }
 
     /** The host of a lobby with something to reset: Sequence's board or Jigsaw's floor. */
     private fun hostsReset(): Boolean = (onBoard() || onFloor()) && me != null && me == latest?.host
@@ -886,6 +979,7 @@ class SpellSession(
                     pendingBudget?.seq ?: 0,
                     pendingPlan?.seq ?: 0,
                 ),
+                maxOf(pendingLinkBoard?.seq ?: 0, pendingLinkPlan?.seq ?: 0, pendingLinkStep?.seq ?: 0),
             )
             val players = server?.players.orEmpty().map {
                 if (it.id == me) it.copy(letters = letters, online = seated) else it
@@ -926,6 +1020,11 @@ class SpellSession(
                     null
                 },
                 minesCurrent = minesCurrent(),
+                linkBoard = if (game == Game.LINK) shownLinkBoard() else null,
+                linkRev = server?.linkRev ?: 0,
+                linkPlan = if (game == Game.LINK) shownLinkPlan() else null,
+                linkStep = if (game == Game.LINK) shownLinkStep() else 0,
+                linkCurrent = pendingLinkBoard == null,
             )
         }
         _state.value = SpellState(

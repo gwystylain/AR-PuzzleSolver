@@ -5,22 +5,12 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.puzzlesolver.app.frame.CameraTuning
 import com.puzzlesolver.core.image.RgbImage
-import com.puzzlesolver.core.puzzle.link.LinkColour
-import com.puzzlesolver.core.puzzle.link.LinkPairer
-import com.puzzlesolver.core.puzzle.link.LinkPairing
-import com.puzzlesolver.core.puzzle.link.LinkPlanner
 import com.puzzlesolver.core.puzzle.link.LinkScanner
 import com.puzzlesolver.core.puzzle.link.LinkWall
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.PrintWriter
 import java.text.SimpleDateFormat
@@ -33,14 +23,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * One go at the Link wall: pan it once, end to end, while every panel is lit, and get the
- * pairs and the shortest order to press them in.
+ * The host's scan of the Link wall: pan it once, end to end, while every panel is lit, and
+ * hand the board read to the lobby ([onScanned]), where the host's phone plans who presses
+ * what ([LinkLobbyPlanner]) and every phone in the lobby draws its own part.
  *
  * The wall goes dark the moment the first panel is pressed, so everything has to be read
- * before that, and the answer has to be in the app. Frames arrive on the pipeline's solver
- * thread through [onFrame] and the scanner lives on that thread alone, as with Mines;
- * pairing and planning run on a worker, because the exact plan for sixteen pairs is a few
- * hundred milliseconds on the phone.
+ * before that. Frames arrive on the pipeline's solver thread through [onFrame] and the
+ * scanner lives on that thread alone, as with Mines.
  *
  * Each scan is kept under `files/link/<date-time>/` -- the frames, what the scanner made
  * of each (`scan.txt`), and the board and plan (`board.txt`) -- so the first scan of the
@@ -52,7 +41,7 @@ class LinkController(
     /** The live camera's dials, when there is a camera. */
     private val tuning: () -> CameraTuning?,
 ) {
-    enum class Phase { AIMING, SCANNING, PLANNING, DONE }
+    enum class Phase { AIMING, SCANNING, DONE }
 
     data class State(
         val phase: Phase = Phase.AIMING,
@@ -65,16 +54,15 @@ class LinkController(
         val lostTrack: Boolean = false,
         /** The wall as read: growing while scanning, final once done. */
         val wall: LinkWall? = null,
-        val pairing: LinkPairing? = null,
-        val path: LinkPlanner.Path? = null,
-        /** The pair being pressed now, from 0; the path's length once every pair is done. */
-        val step: Int = 0,
         /** What the camera is doing. */
         val camera: String = "",
     )
 
     private val app = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Called with the wall once a scan is done, on the solver thread. */
+    @Volatile
+    var onScanned: ((LinkWall) -> Unit)? = null
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -96,17 +84,6 @@ class LinkController(
     private val finishRequested = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
 
-    @Volatile
-    private var planGeneration = 0
-
-    /**
-     * What the scan itself had to say about the wall -- an end not seen, colours named
-     * afresh. Kept apart from the pairing's warnings, which each plan works out again, so
-     * a correction does not repeat them.
-     */
-    @Volatile
-    private var scanWarnings: List<String> = emptyList()
-
     private val writer = ThreadPoolExecutor(
         2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(WRITE_QUEUE), ThreadPoolExecutor.DiscardPolicy(),
     )
@@ -121,49 +98,37 @@ class LinkController(
         Log.i(TAG, "scan requested")
     }
 
-    /** Ends the scan where it is and plans what was read. */
+    /** Ends the scan where it is and hands on what was read. */
     fun finishScan() {
         if (_state.value.phase == Phase.SCANNING) finishRequested.set(true)
     }
 
     /** Back to aiming, whatever was happening. */
     fun rescan() {
-        planGeneration++
         cancelRequested.set(true)
         _state.update { State(camera = it.camera) }
         Log.i(TAG, "rescan")
-    }
-
-    /** Steps one button of one panel through the five colours, then pairs and plans again. */
-    fun correctCell(panel: Int, cell: Int) {
-        val s = _state.value
-        val wall = s.wall ?: return
-        if (s.phase != Phase.DONE || panel !in wall.panels.indices) return
-        val current = wall.panels[panel].cells[cell]
-        val next = (current + 1).mod(LinkColour.COUNT)
-        val corrected = wall.withCell(panel, cell, next)
-        Log.i(TAG, "${wall.label(panel)} button ${cell + 1} set by hand: ${LinkColour.name(current)} -> ${LinkColour.name(next)}")
-        scanDir?.let { appendBoard(it, "corrected ${wall.label(panel)} button ${cell + 1} to ${LinkColour.name(next)}", corrected, null, null) }
-        plan(corrected)
-    }
-
-    fun nextStep() = _state.update { s -> s.copy(step = (s.step + 1).coerceAtMost(s.path?.steps?.size ?: 0)) }
-
-    fun previousStep() = _state.update { s -> s.copy(step = (s.step - 1).coerceAtLeast(0)) }
-
-    /** Jumps to the pair [panel] belongs to: for finding the place again after losing count. */
-    fun jumpToPanel(panel: Int) = _state.update { s ->
-        val k = s.path?.steps?.indexOfFirst { it.first == panel || it.second == panel } ?: -1
-        if (k >= 0) s.copy(step = k) else s
     }
 
     /** Shows [wall] as though it had just been scanned. Kept out of every scan's folder. */
     fun showBoard(wall: LinkWall) {
         cancelRequested.set(true)
         scanDir = null
-        scanWarnings = wall.warnings
         Log.i(TAG, "board shown by hand: ${wall.size} panels")
-        plan(wall)
+        _state.update { it.copy(phase = Phase.DONE, wall = wall) }
+        onScanned?.invoke(wall)
+    }
+
+    /** A line for this scan's `board.txt`: a plan made from it, a correction. */
+    fun record(text: String) {
+        val dir = scanDir ?: return
+        boardWriter.execute {
+            try {
+                File(dir, "board.txt").appendText(text)
+            } catch (e: Exception) {
+                Log.w(TAG, "could not write the board", e)
+            }
+        }
     }
 
     /** One stop either way on the camera, for a room the preset gets wrong. */
@@ -173,7 +138,6 @@ class LinkController(
     }
 
     fun release() {
-        scope.cancel()
         writer.shutdown()
         boardWriter.shutdown()
     }
@@ -239,58 +203,11 @@ class LinkController(
                 return
             }
             Log.i(TAG, "scan ${if (done) "read the whole wall" else "finished by hand"}: ${result.size} panels")
-            scanDir?.let { appendBoard(it, if (done) "scanned end to end" else "finished by hand", result, null, null) }
+            result.warnings.forEach { Log.w(TAG, it) }
+            scanDir?.let { appendBoard(it, if (done) "scanned end to end" else "finished by hand", result) }
             closeFrames()
-            scanWarnings = result.warnings
-            plan(result)
-        }
-    }
-
-    // --- Planning ----------------------------------------------------------------
-
-    /** Pairs [wall] and works out the shortest walk over the pairs, starting at whichever pair makes it shortest. */
-    private fun plan(wall: LinkWall) {
-        val generation = ++planGeneration
-        _state.update { it.copy(phase = Phase.PLANNING, wall = wall) }
-        scope.launch {
-            val (pairing, path, millis) = withContext(Dispatchers.Default) {
-                val t0 = System.nanoTime()
-                val pairing = LinkPairer.pair(wall)
-                val path = LinkPlanner.plan(wall, pairing, LinkPlanner.Start.ANYWHERE)
-                Triple(pairing, path, (System.nanoTime() - t0) / 1_000_000)
-            }
-            if (generation != planGeneration) return@launch
-            val warnings = buildList {
-                addAll(scanWarnings)
-                if (pairing.unpaired.isNotEmpty()) {
-                    add("No twin for ${pairing.unpaired.joinToString { wall.label(it) }}: the panel count is odd, so a panel was missed or misread.")
-                }
-                val doubtful = pairing.doubtful
-                if (doubtful.isNotEmpty()) {
-                    add(
-                        "Not exact twins: " + pairing.pairs.filter { pairing.differences[it[0]] > 0 }
-                            .joinToString { "${wall.label(it[0])}/${wall.label(it[1])}" } +
-                            ". Check them against the wall before the first press.",
-                    )
-                }
-            }
-            val summary = "${pairing.pairs.size} pair${if (pairing.pairs.size == 1) "" else "s"}, " +
-                "%.0f buttons of walking between them".format(path.between) +
-                if (path.optimal) " (shortest)" else " (best found)"
-            Log.i(TAG, "plan in ${millis}ms: $summary")
-            // Not on the screen -- the board outlines doubtful panels -- so kept here.
-            warnings.forEach { Log.w(TAG, it) }
-            val warned = wall.withWarnings(warnings)
-            scanDir?.let { appendBoard(it, "plan: $summary", warned, pairing, path) }
-            _state.update {
-                it.copy(
-                    phase = Phase.DONE,
-                    wall = warned,
-                    pairing = pairing,
-                    path = path,
-                    step = 0,
-                )
-            }
+            _state.update { it.copy(phase = Phase.DONE, wall = result) }
+            onScanned?.invoke(result)
         }
     }
 
@@ -354,15 +271,11 @@ class LinkController(
         scanText = null
     }
 
-    private fun appendBoard(dir: File, heading: String, wall: LinkWall, pairing: LinkPairing?, path: LinkPlanner.Path?) {
+    private fun appendBoard(dir: File, heading: String, wall: LinkWall) {
         val text = buildString {
             appendLine("== $heading")
             append(wall.describe())
             wall.warnings.forEach { appendLine("warning: $it") }
-            pairing?.pairs?.forEach { (a, b) ->
-                appendLine("pair ${wall.label(a)} ${wall.label(b)} ${wall.panels[a].pattern} differs=${pairing.differences[a]}")
-            }
-            path?.steps?.forEachIndexed { n, s -> appendLine("step ${n + 1}: ${wall.label(s.first)} then ${wall.label(s.second)}") }
             appendLine()
         }
         boardWriter.execute {

@@ -258,7 +258,7 @@ private val LOOKS: Map<String, Look> = mapOf(
     JIGSAW_ID to Look(JIGSAW_ACCENT, "Three photos of the floor, the pieces that make each shape", 3000) { p, c -> jigsawGlyph(p, c) },
     SIMON_ID to Look(SIMON_ACCENT, "Tap the colours as they flash, read the order back", 2500) { p, c -> simonGlyph(p, c) },
     SpotFinder.ID to Look(Color(0xFFFF3DCB), "Seven photos of the screen, every difference boxed", 2600) { p, c -> spotGlyph(p, c) },
-    LinkScanner.ID to Look(LINK_ACCENT, "Every pair found, and the shortest order to press them", 2800) { p, c -> linkGlyph(p, c) },
+    LinkScanner.ID to Look(LINK_ACCENT, "Every pair found, and who presses what, alone or as a team", 2800) { p, c -> linkGlyph(p, c) },
 )
 
 private val PLAIN = Look(Color(0xFF9AA6B2), "", 1000) { _, c -> plainGlyph(c) }

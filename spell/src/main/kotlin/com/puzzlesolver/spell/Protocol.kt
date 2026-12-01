@@ -170,6 +170,32 @@ sealed interface ClientMessage {
     @SerialName("mines_plan")
     data class SetMinesPlan(val seq: Long, val plan: MinesPlan? = null) : ClientMessage
 
+    /**
+     * Link, from the host only: the wall as their scan read it ([LinkBoard]'s text) or as they
+     * corrected it, or null for a new round. Either way the plan and the step go with it.
+     */
+    @Serializable
+    @SerialName("link_board")
+    data class SetLinkBoard(val seq: Long, val board: String? = null) : ClientMessage
+
+    /**
+     * Link, from the host only: who presses what, in what order, for the board at
+     * [LinkPlan.rev] and the players in [LinkPlan.players]. Kept only while that board is the
+     * lobby's; a newer plan for the same board replaces it, since the team changes while it
+     * waits to start.
+     */
+    @Serializable
+    @SerialName("link_plan")
+    data class SetLinkPlan(val seq: Long, val plan: LinkPlan? = null) : ClientMessage
+
+    /**
+     * Link, from the host only: the pair being pressed now is turn [step] of the plan, from 0,
+     * or the plan's length once every pair is done. A value, so a resend never steps twice.
+     */
+    @Serializable
+    @SerialName("link_step")
+    data class SetLinkStep(val seq: Long, val step: Int) : ClientMessage
+
     /** Echoed straight back as [ServerMessage.Pong], to time the round trip and prove the link is alive. */
     @Serializable
     @SerialName("ping")
@@ -253,6 +279,21 @@ sealed interface ClientMessage {
             plan != null && !MinesBoard.isValid(plan) -> "bad plan"
             else -> null
         }
+        is SetLinkBoard -> when {
+            seq < 0 -> "bad seq"
+            board != null && !LinkBoard.isValid(board) -> "bad board"
+            else -> null
+        }
+        is SetLinkPlan -> when {
+            seq < 0 -> "bad seq"
+            plan != null && !LinkBoard.isValid(plan) -> "bad plan"
+            else -> null
+        }
+        is SetLinkStep -> when {
+            seq < 0 -> "bad seq"
+            step !in 0..LinkBoard.MAX_TURNS -> "bad step"
+            else -> null
+        }
     }
 }
 
@@ -328,6 +369,14 @@ sealed interface ServerMessage {
         val budget: Int? = null,
         /** Mines: the host's plan for [minesRev], or null while there is none yet. */
         val minesPlan: MinesPlan? = null,
+        /** Link: the wall as scanned and corrected, [LinkBoard]'s text; null before a scan. */
+        val linkBoard: String? = null,
+        /** Link: counts every change of board, so a plan says which it is for. */
+        val linkRev: Long = 0,
+        /** Link: the host's plan for [linkRev], or null while there is none yet. */
+        val linkPlan: LinkPlan? = null,
+        /** Link: the turn of the plan being pressed now, from 0; the plan's length once it is done. */
+        val linkStep: Int = 0,
     ) : ServerMessage
 
     /** You have left; you are browsing again. */
@@ -406,6 +455,13 @@ enum class GameMode {
      */
     @SerialName("mines")
     MINES,
+
+    /**
+     * The wall of lit panels: the host scans it and plans who presses what, everyone sees
+     * their own panels, and the host steps through the pairs. Listed apart. See [LinkBoard].
+     */
+    @SerialName("link")
+    LINK,
     ;
 
     /** Whose lobby list a lobby playing this appears in. */
@@ -414,6 +470,7 @@ enum class GameMode {
             SEQUENCE -> Game.SEQUENCE
             JIGSAW -> Game.JIGSAW
             MINES -> Game.MINES
+            LINK -> Game.LINK
             else -> Game.SPELLINATOR
         }
 }
@@ -435,6 +492,9 @@ enum class Game {
 
     @SerialName("mines")
     MINES,
+
+    @SerialName("link")
+    LINK,
 }
 
 /**
@@ -613,6 +673,66 @@ data class MinesPlan(
     val within: Boolean = true,
 )
 
+/**
+ * The board of a Link lobby: the lit panels as the host's scan read them, a letter for each
+ * lit button -- `R Y G B P`, or `?` for one it could not name -- and `.` for a dark one, rows
+ * top to bottom joined by [ROW_BREAK], every row the same length. Panels are numbered as the
+ * app's LinkWall numbers them: by column, then by row, of their top-left button.
+ */
+object LinkBoard {
+    const val CELLS = ".RYGBP?"
+    const val ROW_BREAK = '/'
+
+    /** Two bands of three and the gutter are seven rows; this leaves room for a scan that read more. */
+    const val MAX_ROWS = 15
+
+    /** Sixteen slots of four are 63 columns. */
+    const val MAX_COLUMNS = 96
+
+    /** As many 3x3 panels as fit, and pairs of them. */
+    const val MAX_PANELS = (MAX_ROWS / 3) * (MAX_COLUMNS / 3)
+    const val MAX_TURNS = MAX_PANELS / 2
+
+    const val MAX_NOTE = 200
+
+    fun isValid(board: String): Boolean {
+        val rows = board.split(ROW_BREAK)
+        if (rows.size !in 3..MAX_ROWS) return false
+        val width = rows[0].length
+        if (width !in 3..MAX_COLUMNS) return false
+        return rows.all { row -> row.length == width && row.all { it in CELLS } }
+    }
+
+    fun isValid(plan: LinkPlan): Boolean =
+        plan.rev >= 0 &&
+            plan.players.size in 1..Rules.MAX_PLAYERS && plan.players.all { Rules.isValidPlayer(it) } &&
+            plan.players.distinct().size == plan.players.size &&
+            plan.turns.size <= MAX_TURNS &&
+            plan.turns.all { it.host in 0 until MAX_PANELS && it.other in 0 until MAX_PANELS && it.by in plan.players } &&
+            plan.note.length <= MAX_NOTE
+}
+
+/**
+ * A Link plan: [turns] in pressing order, for the board at [rev] and the seats in [players]
+ * (the host first, then everyone else as they take turns). Worked out on the host's phone,
+ * which has the board first, having scanned it; every phone draws its own panels from it.
+ */
+@Serializable
+data class LinkPlan(
+    val rev: Long,
+    val players: List<Int>,
+    val turns: List<LinkTurn>,
+    /** What it is, as the planner put it: how far each walks. */
+    val note: String = "",
+)
+
+/**
+ * One pair: the host presses panel [host], and player [by] presses its twin, panel [other] --
+ * the host again when they play alone. Panels are numbered as [LinkBoard] says.
+ */
+@Serializable
+data class LinkTurn(val host: Int, val other: Int, val by: Int)
+
 /** The rule of a Tic-Tac-Toe lobby. */
 object TicTacToe {
     /** A word must have at least one of these, as a [LetterMask]. */
@@ -658,8 +778,9 @@ object ErrorCode {
     const val ALREADY_IN_LOBBY = "already_in_lobby"
     /**
      * Only a One and Done 2.0 lobby's host saves its words, only a Sequence lobby's host counts
-     * or resets, only a Jigsaw lobby's host resets, and only a Mines lobby's host sends the
-     * board and the plan.
+     * or resets, only a Jigsaw lobby's host resets, only a Mines lobby's host sends the
+     * board and the plan, and only a Link lobby's host sends the board and the plan and steps
+     * through it.
      */
     const val NOT_HOST = "not_host"
 }

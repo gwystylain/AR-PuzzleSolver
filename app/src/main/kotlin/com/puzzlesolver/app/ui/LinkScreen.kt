@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,58 +54,127 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.puzzlesolver.app.link.LinkController
 import com.puzzlesolver.core.puzzle.link.LinkColour
-import com.puzzlesolver.core.puzzle.link.LinkPairing
 import com.puzzlesolver.core.puzzle.link.LinkPanel
-import com.puzzlesolver.core.puzzle.link.LinkPlanner
 import com.puzzlesolver.core.puzzle.link.LinkWall
+import com.puzzlesolver.spell.LinkPlan
+import com.puzzlesolver.spell.client.Link
+import com.puzzlesolver.spell.client.Room
+import com.puzzlesolver.spell.client.SpellState
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Link: pan the wall once while every panel is lit, then press the pairs in the order shown.
+ * Link, played as a lobby: the host pans the wall once while every panel is lit, and every
+ * phone in the lobby gets the board, with its own panels on it.
+ *
+ * Who presses what depends on how many are in the lobby when the scan is in (see
+ * LinkTeamPlanner): alone, the shortest walk; two, every pair split between them; three or
+ * more, the host walks one panel of every pair along the wall from one end, and the others
+ * take the twins in turn. A phone shows "Your turn" in green, and "Not your turn" in red
+ * with the panel it has next, so its player can find it while the other presses theirs.
+ *
+ * - **Not in a lobby**: the open Link lobbies, and a button to host one.
+ * - **The host, before the board is in**: the camera, with the controls in a rail down the
+ *   right, as before the lobby came.
+ * - **Everyone else, before the board is in**: the lobby, waiting for the host's scan.
+ * - **Once there is a board**: the whole wall, every panel's turn number on it in the colour
+ *   of whoever presses it, the pair now joined by a line. Only the host has **Next** and
+ *   **Back** (top right) and **Rescan** (top left); everyone's screen follows the host's.
+ *   **Colours** shows the panels as read, to check against the wall before the first press,
+ *   and on the host's phone **Fix** steps a button through the five colours -- the board
+ *   goes to everyone and is planned again.
  *
  * Held sideways, as Mines is: the wall is two bands of panels and some sixty buttons long.
- * While aiming and scanning the camera is behind this and the controls are in a rail down
- * the right. Once the wall is read the camera is covered by the answer: the whole wall at
- * once, every panel where it is, with the walk numbered on it -- each pair's number on both
- * its panels, and a line with an arrow from the first press of the pair to press now to its
- * twin -- under a header with Rescan at the left and Next, to step on, at the right. The
- * walk is the shortest there is, from whichever pair makes it so. The wall goes dark at the
- * first press, so after that this board is the only copy of it there is.
- *
- * **Colours** shows the panels as read instead of the path, to check against the wall
- * before the first press. With **Fix** on, a tap steps a button through the five colours,
- * and the pairs and the walk are worked out again.
  */
 @Composable
 fun LinkScreen(
-    state: LinkController.State,
+    scan: LinkController.State,
+    lobby: SpellState,
+    /** The server in use, Spellinator's, or null if none has been set. */
+    server: String?,
+    onHost: () -> Unit,
+    onJoin: (String) -> Unit,
+    onLeave: () -> Unit,
     onScan: () -> Unit,
     onFinish: () -> Unit,
+    onCancelScan: () -> Unit,
+    /** Host only: a new scan, for everyone. */
     onRescan: () -> Unit,
+    /** Host only: a button of a panel set by hand -- panel, then the button within it. */
     onCorrect: (Int, Int) -> Unit,
-    onNext: () -> Unit,
-    onBack: () -> Unit,
-    onJump: (Int) -> Unit,
+    /** Host only: the turn to show. */
+    onStep: (Int) -> Unit,
     onNudgeExposure: (Boolean) -> Unit,
+    onDismissNotice: (Long) -> Unit,
+    /** Returns what is wrong with the address, or null once it is set. */
+    onSetServer: (String) -> String?,
 ) {
-    when (state.phase) {
-        LinkController.Phase.AIMING, LinkController.Phase.SCANNING ->
-            Scanning(state, onScan, onFinish, onRescan, onNudgeExposure)
-        LinkController.Phase.PLANNING, LinkController.Phase.DONE ->
-            Answer(state, onRescan, onCorrect, onNext, onBack, onJump)
+    var editingServer by remember { mutableStateOf(false) }
+    val room = lobby.room
+    Box(Modifier.fillMaxSize()) {
+        when {
+            room == null -> WallLobbies(
+                "Link",
+                "Host to scan the wall; join to get your panels to press.",
+                lobby,
+                server,
+                onHost,
+                onJoin,
+                onEditServer = { editingServer = true },
+            )
+            room.linkBoard == null && room.isHost ->
+                Scanning(scan, room, onScan, onFinish, onCancelScan, onNudgeExposure, onLeave)
+            room.linkBoard == null -> Waiting(room, lobby.link, onLeave)
+            else -> Answer(room, lobby.link, onLeave, onRescan, onCorrect, onStep)
+        }
+        NoticeBanner(lobby.notice, onDismissNotice, Modifier.align(Alignment.TopCenter))
     }
+    if (editingServer) ServerDialog(server, onSetServer, onDone = { editingServer = false })
+}
+
+// --- Before the board ------------------------------------------------------------
+
+/** Everyone but the host, before the scan: the lobby, and what they will be doing. */
+@Composable
+private fun Waiting(room: Room, link: Link, onLeave: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(BACKGROUND)
+            .safeDrawingPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        WallLobbyLine(room, link, onLeave)
+        Text(
+            if (room.host > 0) "P${room.host} is scanning the wall. Your panels show here when the scan is in."
+            else "Waiting for the host's scan.",
+            color = Color.White,
+            fontSize = 16.sp,
+        )
+        Text(teamLine(room.players.size), color = SUBTLE, fontSize = 13.sp)
+    }
+}
+
+/** What a team of [players] does, in a line. */
+private fun teamLine(players: Int): String = when {
+    players <= 1 -> "Alone, the host walks every pair."
+    players == 2 -> "Two of you: every pair is split, one panel each, both at once. The host steps on when both are pressed."
+    else -> "$players of you: the host walks one panel of every pair along the wall, and the rest of you take the twins in " +
+        "turn. Your phone says when it is your turn, and which panel is yours next."
 }
 
 @Composable
 private fun Scanning(
     state: LinkController.State,
+    room: Room,
     onScan: () -> Unit,
     onFinish: () -> Unit,
     onCancel: () -> Unit,
     onNudgeExposure: (Boolean) -> Unit,
+    onLeave: () -> Unit,
 ) {
     val scanning = state.phase == LinkController.Phase.SCANNING
     Box(Modifier.fillMaxSize()) {
@@ -119,12 +189,21 @@ private fun Scanning(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                if (scanning) "${state.panels} panels, ${state.pairs} pairs" else "Link",
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (scanning) "${state.panels} panels, ${state.pairs} pairs" else room.lobby,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = if (scanning) FontFamily.Default else FontFamily.Monospace,
+                    fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!scanning) {
+                    Text("${room.players.size} in", color = SUBTLE, fontSize = 12.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Leave", color = SUBTLE, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onLeave).padding(4.dp))
+                }
+            }
             if (scanning) {
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Chip("Left end", state.leftEnd)
@@ -134,7 +213,11 @@ private fun Scanning(
                 Chip("${state.inView} panel${if (state.inView == 1) "" else "s"} in view", state.inView > 0)
             }
             Text(
-                if (!scanning && state.inView > 0) "Ready: start at one end, tap Scan, and pan to the other." else state.message,
+                when {
+                    state.phase == LinkController.Phase.DONE -> "Scan in: sending it to the lobby."
+                    !scanning && state.inView > 0 -> "Ready: start at one end, tap Scan, and pan to the other."
+                    else -> state.message
+                },
                 color = if (state.lostTrack) AMBER else Color.White,
                 fontSize = 12.sp,
                 fontWeight = if (state.lostTrack) FontWeight.SemiBold else FontWeight.Normal,
@@ -165,10 +248,17 @@ private fun Scanning(
                     Text(state.camera, color = SUBTLE, fontSize = 9.sp, lineHeight = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
-                    onClick = onScan,
+                    onClick = if (state.phase == LinkController.Phase.DONE) onCancel else onScan,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = GO),
-                ) { Text("Scan", color = Color.Black, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                ) {
+                    Text(
+                        if (state.phase == LinkController.Phase.DONE) "Scan again" else "Scan",
+                        color = Color.Black,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }
@@ -211,30 +301,85 @@ private fun Chip(label: String, on: Boolean) {
 
 // --- The answer -----------------------------------------------------------------------
 
+/**
+ * The plan as the board draws it: for every panel, its turn and who presses it. The host of
+ * the plan is the one it was made with, [LinkPlan.players]' first -- the lobby's host as a
+ * rule, but a plan outlives a host who leaves mid-round.
+ */
+private class Walk(wall: LinkWall, val plan: LinkPlan) {
+    val turns = plan.turns
+    val alone: Boolean = plan.players.size == 1
+    val planHost: Int = plan.players.first()
+
+    /** The turn each panel is pressed in, or -1. */
+    val turnOf = IntArray(wall.size) { -1 }
+
+    /** Who presses each panel, or 0. */
+    val byOf = IntArray(wall.size)
+
+    /** Whether a panel is pressed first in its turn: the host's, alone. */
+    val firstOf = BooleanArray(wall.size)
+
+    /** Panels with no twin in the plan, or a twin that reads differently. */
+    val doubtful = BooleanArray(wall.size) { true }
+
+    init {
+        turns.forEachIndexed { k, t ->
+            if (t.host !in wall.panels.indices || t.other !in wall.panels.indices) return@forEachIndexed
+            turnOf[t.host] = k
+            turnOf[t.other] = k
+            byOf[t.host] = planHost
+            byOf[t.other] = t.by
+            firstOf[t.host] = true
+            val same = wall.panels[t.host].cells.contentEquals(wall.panels[t.other].cells) &&
+                wall.panels[t.host].unknownCount == 0
+            doubtful[t.host] = !same
+            doubtful[t.other] = !same
+        }
+    }
+
+    /** The panels [player] presses in turn [k], if any. */
+    fun mine(k: Int, player: Int?): List<Int> {
+        val t = turns.getOrNull(k) ?: return emptyList()
+        return buildList {
+            if (planHost == player) add(t.host)
+            if (t.by == player && (t.by != planHost || alone)) add(t.other)
+        }
+    }
+
+    /** The first turn from [from] on in which [player] presses something, or -1. */
+    fun nextFor(player: Int?, from: Int): Int {
+        for (k in from until turns.size) if (mine(k, player).isNotEmpty()) return k
+        return -1
+    }
+}
+
 @Composable
 private fun Answer(
-    state: LinkController.State,
+    room: Room,
+    link: Link,
+    onLeave: () -> Unit,
     onRescan: () -> Unit,
     onCorrect: (Int, Int) -> Unit,
-    onNext: () -> Unit,
-    onBack: () -> Unit,
-    onJump: (Int) -> Unit,
+    onStep: (Int) -> Unit,
 ) {
-    val wall = state.wall ?: return
-    val path = state.path
-    val pairing = state.pairing
+    val text = room.linkBoard ?: return
+    val wall = remember(text) { runCatching { LinkWall.parse(text) }.getOrNull() } ?: return
+    val plan = room.linkPlan
+    val walk = remember(plan, wall) { plan?.let { Walk(wall, it) } }
+    val step = room.linkStep
+    val host = room.isHost
     var showColours by remember { mutableStateOf(false) }
     var fixing by remember { mutableStateOf(false) }
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0E11))
+            .background(BACKGROUND)
             .safeDrawingPadding(),
     ) {
         // Sized to the wall's own shape: a button is the width over the columns, and the
         // height is the rows plus room for the names above and below. Sideways, the header
-        // and the board then both fit the screen's height at once, and nothing else is shown:
-        // a pair that is not exact is outlined on the board itself.
+        // and the board then both fit the screen's height at once, and nothing else is shown.
         val boardWidth = maxWidth - 24.dp - 16.dp
         val button = boardWidth / (wall.cols.coerceAtLeast(LinkPanel.SIZE) + 1)
         val boardHeight = (button * (wall.rows.coerceAtLeast(LinkPanel.SIZE) + 3)).coerceIn(90.dp, 260.dp)
@@ -247,48 +392,50 @@ private fun Answer(
             Spacer(Modifier.height(2.dp))
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onRescan,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
-                    ) { Text("Rescan", fontSize = 14.sp) }
-                    Spacer(Modifier.weight(1f))
-                    if (state.phase == LinkController.Phase.PLANNING) {
-                        CircularProgressIndicator(Modifier.size(24.dp), color = GO, strokeWidth = 3.dp)
+                    if (host) {
+                        Button(
+                            onClick = onRescan,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
+                        ) { Text("Rescan", fontSize = 14.sp) }
                     }
+                    Box(Modifier.weight(1f)) { TurnBanner(room, wall, walk, step) }
                     Toggle("Path", !showColours) { showColours = false }
                     Toggle("Colours", showColours) { showColours = true }
-                    if (showColours) {
+                    if (host && showColours) {
                         Toggle(if (fixing) "Fix: tap a button" else "Fix", fixing) { fixing = !fixing }
                     }
-                    if (path != null) {
+                    if (host && walk != null) {
                         // Stepping is for the path; on Colours the pair being stepped to is not shown.
-                        val canBack = !showColours && state.step > 0
+                        val canBack = !showColours && step > 0
                         Spacer(Modifier.width(4.dp))
-                        OutlinedButton(onClick = onBack, enabled = canBack) {
+                        OutlinedButton(onClick = { onStep(step - 1) }, enabled = canBack) {
                             Text("Back", color = if (canBack) Color.White else SUBTLE)
                         }
                         Button(
-                            onClick = onNext,
-                            enabled = !showColours && state.step < path.steps.size,
+                            onClick = { onStep(step + 1) },
+                            enabled = !showColours && step < walk.turns.size,
                             modifier = Modifier.widthIn(min = 120.dp).height(52.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = GO),
                         ) { Text("Next", color = Color.Black, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                WallLobbyLine(room, link, onLeave)
             }
 
             Board(
                 wall = wall,
-                pairing = pairing,
-                path = path,
-                step = state.step,
+                walk = walk,
+                step = step,
+                me = room.me,
                 showColours = showColours,
                 height = boardHeight,
                 onTap = { panel, cell ->
                     when {
+                        !host -> Unit
                         showColours && fixing -> onCorrect(panel, cell)
-                        !showColours -> onJump(panel)
+                        !showColours -> walk?.turnOf?.getOrNull(panel)?.takeIf { it >= 0 }?.let(onStep)
                     }
                 },
             )
@@ -297,29 +444,91 @@ private fun Answer(
 }
 
 /**
- * The wall, every panel where it is on it. On the path, each panel carries its pair's
- * number over its colours, dimmed; the first of each pair to press has the number in a
- * filled disc, its twin in a ring. The pair to press now is in orange, joined by the one
- * line on the board, with an arrow along its middle (clear of the numbers); pairs done are
- * faded.
+ * Whose turn it is, for this phone. Alone there is nothing to say -- the board says it.
+ * With a team: the host's own panel and their partner's; a player's own panel, now -- or,
+ * when it is someone else's turn, a warning and the panel to find for their next.
+ */
+@Composable
+private fun TurnBanner(room: Room, wall: LinkWall, walk: Walk?, step: Int) {
+    val me = room.me
+    val (text, colour) = when {
+        walk == null -> (if (room.isHost) "Working out who presses what..." else "P${room.host}'s phone is working out who presses what...") to SUBTLE
+        walk.alone && room.players.size <= 1 -> return
+        step >= walk.turns.size -> "Every pair matched" to GO
+        me == null || me !in walk.plan.players -> "You joined after the plan was made: this round is theirs" to SUBTLE
+        else -> {
+            val now = walk.mine(step, me)
+            val turn = walk.turns[step]
+            when {
+                now.isNotEmpty() && walk.planHost == me && turn.by != me ->
+                    "You ${wall.label(turn.host)}  ·  P${turn.by} ${wall.label(turn.other)}" to GO
+                now.isNotEmpty() -> "Your turn: ${now.joinToString(" then ") { wall.label(it) }}" to GO
+                else -> {
+                    val next = walk.nextFor(me, step + 1)
+                    val whose = if (turn.by == walk.planHost) "P${walk.planHost}" else "P${turn.by}"
+                    if (next < 0) {
+                        "Not your turn: $whose's. Your pairs are done" to STOP
+                    } else {
+                        "Not your turn: $whose's. Yours next: ${walk.mine(next, me).joinToString { wall.label(it) }}" to STOP
+                    }
+                }
+            }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (walk == null) {
+            CircularProgressIndicator(Modifier.size(18.dp), color = GO, strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text,
+            color = when (colour) {
+                SUBTLE -> SUBTLE
+                STOP -> Color.White
+                else -> Color.Black
+            },
+            fontSize = if (colour == SUBTLE) 14.sp else 18.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (colour == SUBTLE) Modifier else Modifier
+                .background(colour, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/**
+ * The wall, every panel where it is on it. On the path, each panel is a plain tile carrying
+ * its turn's number; its buttons' colours are in Colours only.
+ *
+ * Alone, the first of each pair to press has its number in a filled disc and its twin in a
+ * ring; the pair now is orange, joined by the one line on the board, with an arrow along its
+ * middle. With a team, each number is in the colour of whoever presses it -- this phone's own
+ * bright and ringed in white, everyone else's dimmer -- and the pair now is joined by a line.
+ * Its panels are outlined in white, or in green where this phone presses one now; when it is
+ * someone else's turn, this phone's next panel is outlined in red, so it can be found in time
+ * but is plainly not to be pressed yet. Pairs done have their numbers greyed; a panel whose
+ * twin reads differently, or that has none, is outlined in amber.
  */
 @Composable
 private fun Board(
     wall: LinkWall,
-    pairing: LinkPairing?,
-    path: LinkPlanner.Path?,
+    walk: Walk?,
     step: Int,
+    me: Int?,
     showColours: Boolean,
     height: Dp,
     onTap: (Int, Int) -> Unit,
 ) {
     val measurer = rememberTextMeasurer()
-    // Which step each panel is in, and whether it is pressed first.
-    val stepOf = remember(path, wall) {
-        IntArray(wall.size) { -1 }.also { a -> path?.steps?.forEachIndexed { n, s -> a[s.first] = n; a[s.second] = n } }
-    }
-    val firstOf = remember(path, wall) {
-        BooleanArray(wall.size).also { a -> path?.steps?.forEach { a[it.first] = true } }
+    val alone = walk?.alone ?: true
+    val nowColour = if (alone) NOW else Color.White
+    // This phone's panels now, and its next ones when this turn is not theirs.
+    val mineNow = remember(walk, step, me) { if (walk == null || alone) emptyList() else walk.mine(step, me) }
+    val upcoming = remember(walk, step, me) {
+        if (walk == null || alone || walk.mine(step, me).isNotEmpty()) emptyList()
+        else walk.nextFor(me, step + 1).let { k -> if (k < 0) emptyList() else walk.mine(k, me) }
     }
     Box(
         Modifier
@@ -354,65 +563,83 @@ private fun Board(
 
             // Panels.
             for ((i, p) in wall.panels.withIndex()) {
-                val n = stepOf[i]
-                val done = !showColours && n in 0 until step
+                val n = walk?.turnOf?.get(i) ?: -1
                 val now = !showColours && n == step
                 val topLeft = Offset(g.x0 + p.col * b - b * 0.15f, g.y0 + p.row * b - b * 0.15f)
                 val tile = Size(b * 3.3f, b * 3.3f)
                 drawRoundRect(Color(0xFF232A33), topLeft, tile, CornerRadius(b * 0.4f))
-                val doubtful = pairing != null && i < pairing.partner.size &&
-                    (pairing.partner[i] < 0 || pairing.differences[i] > 0)
-                if (doubtful) drawRoundRect(AMBER, topLeft, tile, CornerRadius(b * 0.4f), style = Stroke(2.dp.toPx()))
-                if (now) drawRoundRect(NOW, topLeft, tile, CornerRadius(b * 0.4f), style = Stroke(3.dp.toPx()))
-                val alpha = when {
-                    showColours -> 1f
-                    done -> 0.12f
-                    else -> 0.35f
-                }
-                for (k in 0 until LinkPanel.CELLS) {
-                    val c = Offset(g.x0 + (p.col + k % 3) * b + b / 2, g.y0 + (p.row + k / 3) * b + b / 2)
-                    val colour = p.cells[k]
-                    drawCircle(colourOf(colour).copy(alpha = alpha), b * 0.38f, c)
-                    if (showColours && colour == LinkColour.UNKNOWN) label(measurer, "?", c, AMBER, (b * 0.5f).toSp())
-                    if (showColours && colour != LinkColour.UNKNOWN && p.confidence[k] < UNSURE) {
-                        drawCircle(AMBER, b * 0.44f, c, style = Stroke(1.5.dp.toPx()))
+                if (walk != null && walk.doubtful[i]) drawRoundRect(AMBER, topLeft, tile, CornerRadius(b * 0.4f), style = Stroke(2.dp.toPx()))
+                val next = !showColours && i in upcoming
+                if (next) drawRoundRect(STOP, topLeft, tile, CornerRadius(b * 0.4f), style = Stroke(4.dp.toPx()))
+                val mine = now && i in mineNow
+                if (now) drawRoundRect(if (mine) GO else nowColour, topLeft, tile, CornerRadius(b * 0.4f), style = Stroke(if (mine) 4.dp.toPx() else 3.dp.toPx()))
+                // The buttons' colours only in Colours: on the path a panel is a plain tile and
+                // its number, which is all there is to press by.
+                if (showColours) {
+                    for (k in 0 until LinkPanel.CELLS) {
+                        val c = Offset(g.x0 + (p.col + k % 3) * b + b / 2, g.y0 + (p.row + k / 3) * b + b / 2)
+                        val colour = p.cells[k]
+                        drawCircle(colourOf(colour), b * 0.38f, c)
+                        if (colour == LinkColour.UNKNOWN) label(measurer, "?", c, AMBER, (b * 0.5f).toSp())
                     }
                 }
                 // The panel's name, above the top band and below the others.
                 val band = wall.bandOf(i)
                 val nameY = if (band == 0) topLeft.y - b * 0.55f else topLeft.y + tile.height + b * 0.55f
-                label(measurer, wall.label(i), Offset(centre(i).x, nameY), if (now) NOW else SUBTLE, (b * 0.62f).toSp())
+                val nameColour = when {
+                    now && i in mineNow -> GO
+                    now -> nowColour
+                    next -> STOP
+                    else -> SUBTLE
+                }
+                label(measurer, wall.label(i), Offset(centre(i).x, nameY), nameColour, (b * 0.62f).toSp())
             }
 
-            if (path == null || showColours) return@Canvas
+            if (walk == null || showColours) return@Canvas
 
-            // One line, the pair to press now's, with an arrow; the numbers give the rest of
-            // the order, and their disc and ring which way round.
+            // One line, the pair now's. Alone, with an arrow from the first press to the
+            // second; with a team, both press at once, and the colours say who.
             val r = b * 1.05f
-            path.steps.getOrNull(step)?.let { s ->
-                val from = centre(s.first)
-                val to = centre(s.second)
-                drawLine(NOW, from, to, strokeWidth = b * 0.32f, cap = StrokeCap.Round)
-                val discs = wall.panels.indices.filter { stepOf[it] >= 0 }.map(::centre)
-                arrowHead(from, to, discs, r, NOW, b * 0.9f)
+            walk.turns.getOrNull(step)?.let { t ->
+                if (t.host !in wall.panels.indices || t.other !in wall.panels.indices) return@let
+                val from = centre(t.host)
+                val to = centre(t.other)
+                drawLine(nowColour, from, to, strokeWidth = b * 0.32f, cap = StrokeCap.Round)
+                if (alone) {
+                    val discs = wall.panels.indices.filter { walk.turnOf[it] >= 0 }.map(::centre)
+                    arrowHead(from, to, discs, r, NOW, b * 0.9f)
+                }
             }
             // Numbers on top of everything.
             for (i in wall.panels.indices) {
-                val n = stepOf[i]
+                val n = walk.turnOf[i]
                 if (n < 0) continue
                 val c = centre(i)
-                val colour = when {
-                    n == step -> NOW
-                    n < step -> Color(0xFF55606B)
-                    else -> Color.White
-                }
-                if (firstOf[i]) {
-                    drawCircle(colour, r, c)
-                    label(measurer, "${n + 1}", c, Color.Black, (b * 1.05f).toSp())
+                if (alone) {
+                    val colour = when {
+                        n == step -> NOW
+                        n < step -> Color(0xFF55606B)
+                        else -> Color.White
+                    }
+                    if (walk.firstOf[i]) {
+                        drawCircle(colour, r, c)
+                        label(measurer, "${n + 1}", c, Color.Black, (b * 1.05f).toSp())
+                    } else {
+                        drawCircle(Color(0xFF0B0E11), r, c)
+                        drawCircle(colour, r, c, style = Stroke(b * 0.16f))
+                        label(measurer, "${n + 1}", c, colour, (b * 1.05f).toSp())
+                    }
                 } else {
-                    drawCircle(Color(0xFF0B0E11), r, c)
-                    drawCircle(colour, r, c, style = Stroke(b * 0.16f))
-                    label(measurer, "${n + 1}", c, colour, (b * 1.05f).toSp())
+                    val by = walk.byOf[i]
+                    val mine = by == me
+                    val colour = when {
+                        n < step -> Color(0xFF55606B)
+                        by in 1..PLAYER_COLOURS.size -> PLAYER_COLOURS[by - 1].copy(alpha = if (mine || n == step) 1f else 0.55f)
+                        else -> Color.White
+                    }
+                    drawCircle(colour, r, c)
+                    if (mine && n >= step) drawCircle(Color.White, r, c, style = Stroke(b * 0.2f))
+                    label(measurer, "${n + 1}", c, Color.Black, (b * 1.05f).toSp())
                 }
             }
         }
@@ -509,7 +736,7 @@ private fun Panel(content: @Composable () -> Unit) {
         Modifier
             .fillMaxWidth()
             .background(PANEL, RoundedCornerShape(12.dp))
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Column { content() }
     }
@@ -525,14 +752,15 @@ private fun colourOf(colour: Int): Color = when (colour) {
     else -> Color(0xFF4A535E)
 }
 
-/** Below this a reading gets a ring in Colours, to be looked at. */
-private const val UNSURE = 0.3f
-
 /** Link's accent on the landing page. */
 internal val LINK_ACCENT = Color(0xFF3BC9FF)
 
+private val BACKGROUND = Color(0xFF0B0E11)
 private val PANEL = Color(0xCC101418)
 private val SUBTLE = Color(0xFFB9C4CF)
 private val GO = Color(0xFF39FF88)
 private val AMBER = Color(0xFFFFD166)
 private val NOW = Color(0xFFFF8800)
+
+/** Not this phone's turn: its next panel, and the warning. */
+private val STOP = Color(0xFFFF3B3B)

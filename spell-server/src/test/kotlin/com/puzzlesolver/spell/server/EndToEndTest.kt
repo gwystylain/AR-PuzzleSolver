@@ -3,6 +3,8 @@ package com.puzzlesolver.spell.server
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
 import com.puzzlesolver.spell.JigsawBoard
+import com.puzzlesolver.spell.LinkPlan
+import com.puzzlesolver.spell.LinkTurn
 import com.puzzlesolver.spell.MinesBoard
 import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.SequenceBoard
@@ -319,6 +321,57 @@ class EndToEndTest {
         for (p in listOf(a, b)) {
             p.await("a new round") { st -> st.room?.let { it.minesCurrent && it.minesBoard == null && it.budget == null } == true }
         }
+    }
+
+    @Test
+    fun `link through the phones - the host's board, plan and steps, and everyone else following`() {
+        val s = server()
+        val a = session(s.port, game = Game.LINK)
+        val b = session(s.port, game = Game.LINK)
+        val c = session(s.port, game = Game.LINK)
+        val id = a.hostLobby(GameMode.LINK)
+        b.joinLobby(id)
+        c.joinLobby(id)
+        val wall = listOf("RGB.RGB.PPP.PPP", "RGB.RGB.PYP.PYP", "RGB.RGB.PPP.PPP").joinToString("/")
+
+        b.setLinkBoard(wall) // not the host: the phone does not even ask
+        a.setLinkBoard(wall)
+        val seen = c.await("the scan") { it.room?.let { r -> r.linkCurrent && r.linkBoard == wall } == true }.room!!
+        assertNull(seen.linkPlan)
+
+        val plan = LinkPlan(seen.linkRev, listOf(1, 2, 3), listOf(LinkTurn(0, 1, 2), LinkTurn(2, 3, 3)), "three")
+        a.setLinkPlan(plan)
+        assertEquals(plan, b.await("the plan") { it.room?.linkPlan != null }.room!!.linkPlan)
+
+        b.setLinkStep(1) // not the host
+        a.setLinkStep(1)
+        for (p in listOf(b, c)) p.await("the step") { it.room?.linkStep == 1 }
+
+        // A new round takes everything with it, everywhere.
+        a.setLinkBoard(null)
+        for (p in listOf(a, b, c)) {
+            p.await("a new round") { st -> st.room?.let { it.linkCurrent && it.linkBoard == null && it.linkPlan == null && it.linkStep == 0 } == true }
+        }
+    }
+
+    @Test
+    fun `the host's step made while the link is down goes through once it is back`() {
+        val s = server()
+        val proxy = proxy(s)
+        val a = session(proxy.port, game = Game.LINK)
+        val b = session(s.port, game = Game.LINK)
+        val id = a.hostLobby(GameMode.LINK)
+        b.joinLobby(id)
+        val wall = listOf("RGB.RGB", "RGB.RGB", "RGB.RGB").joinToString("/")
+        a.setLinkBoard(wall)
+        val rev = b.await("the scan") { it.room?.linkBoard == wall }.room!!.linkRev
+        a.setLinkPlan(LinkPlan(rev, listOf(1, 2), listOf(LinkTurn(0, 1, 2))))
+        b.await("the plan") { it.room?.linkPlan != null }
+
+        proxy.freeze()
+        a.setLinkStep(1)
+        a.await("shown here") { it.room?.linkStep == 1 }
+        b.await("arrived elsewhere", timeoutMillis = 10_000) { it.room?.linkStep == 1 }
     }
 
     @Test

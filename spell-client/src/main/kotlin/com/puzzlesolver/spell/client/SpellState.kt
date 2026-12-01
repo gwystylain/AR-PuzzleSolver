@@ -93,6 +93,19 @@ data class Room(
     val minesPlan: com.puzzlesolver.spell.MinesPlan? = null,
     /** Mines: the board and budget on screen are the server's, with nothing of this phone's still to go. */
     val minesCurrent: Boolean = true,
+    /**
+     * Link: the wall as scanned and corrected, [com.puzzlesolver.spell.LinkBoard]'s text, with
+     * the host's own change shown before the server has it; null before a scan.
+     */
+    val linkBoard: String? = null,
+    /** Link: the server's revision of the board, which a plan names. */
+    val linkRev: Long = 0,
+    /** Link: who presses what, for the board on screen; null while there is none yet. */
+    val linkPlan: com.puzzlesolver.spell.LinkPlan? = null,
+    /** Link: the turn of the plan being pressed now, from 0; the plan's length once done. */
+    val linkStep: Int = 0,
+    /** Link: the board on screen is the server's, with no board of this phone's still to go. */
+    val linkCurrent: Boolean = true,
 ) {
     /** Every letter anyone in the lobby has, as a [LetterMask]. */
     val everyone: Int get() = players.fold(LetterMask.of(letters)) { m, p -> m or LetterMask.of(p.letters) }

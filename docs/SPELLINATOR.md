@@ -10,8 +10,9 @@ It is **online**. The phones meet in a lobby on a small server you run yourself,
 NAS. Nothing else in the app touches the network except [Jumble](#jumble), the same word
 list played alone, [Sequence](SEQUENCE.md), a board of numbers shared the same way, and
 [Jigsaw](JIGSAW.md), a floor read from photos and shared the same way, and the
-[Mines](BOMB_PUZZLE.md#played-as-a-lobby) wall, scanned by the host and planned for everyone;
-all five talk only to that server.
+[Mines](BOMB_PUZZLE.md#played-as-a-lobby) wall, scanned by the host and planned for everyone,
+and the [Link](LINK_PUZZLE.md) wall, scanned by the host and split between the team; all
+six talk only to that server.
 
 ## Playing
 
@@ -219,7 +220,7 @@ a future protocol can be served alongside this one.
 
 | Phone sends | Meaning |
 | --- | --- |
-| `browse {game}` | Send me the lobby list, now and on every change: `spellinator` (the default), [`sequence`](SEQUENCE.md), [`jigsaw`](JIGSAW.md) or [`mines`](BOMB_PUZZLE.md#played-as-a-lobby) |
+| `browse {game}` | Send me the lobby list, now and on every change: `spellinator` (the default), [`sequence`](SEQUENCE.md), [`jigsaw`](JIGSAW.md), [`mines`](BOMB_PUZZLE.md#played-as-a-lobby) or [`link`](LINK_PUZZLE.md) |
 | `host {mode}` / `join {lobby}` | Seat me; `host` opens a lobby playing `classic`, `one_and_done`, `tic_tac_toe` or `levels_6_plus` |
 | `resume {lobby, player, token}` | Give me back my seat after a dropped connection |
 | `letters {seq, letters}` | My letters are now these |
@@ -230,6 +231,7 @@ a future protocol can be served alongside this one.
 | `slot`, `count`, `reset` | [Sequence](SEQUENCE.md)'s board |
 | `region`, `reset` | [Jigsaw](JIGSAW.md)'s floor |
 | `mines_board`, `mines_cell`, `budget`, `mines_plan` | [Mines](BOMB_PUZZLE.md#played-as-a-lobby)' wall: the host's scan, anyone's correction of a button, anyone's budget, the host's plan |
+| `link_board`, `link_plan`, `link_step` | [Link](LINK_PUZZLE.md)'s wall, host only: the scan (or a correction), who presses what, the pair being pressed now |
 | `leave`, `ping {at}` | |
 
 | Server sends | Meaning |

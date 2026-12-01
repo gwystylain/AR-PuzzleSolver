@@ -11,6 +11,7 @@ import com.puzzlesolver.spell.LobbyCode
 import com.puzzlesolver.spell.LobbySummary
 import com.puzzlesolver.spell.Matches
 import com.puzzlesolver.spell.MinesBoard
+import com.puzzlesolver.spell.LinkPlan
 import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.OneAndDone
 import com.puzzlesolver.spell.PlayerState
@@ -104,6 +105,18 @@ class LobbyManager(
             minesRev++
             minesPlan = null
         }
+
+        /** Link: the wall as scanned and corrected; null before a scan. */
+        var linkBoard: String? = null
+
+        /** Link: counts changes of board, so a plan says which it is for. */
+        var linkRev = 0L
+
+        /** Link: the host's plan for [linkRev]; null until one comes. */
+        var linkPlan: LinkPlan? = null
+
+        /** Link: the turn being pressed now. */
+        var linkStep = 0
         val done: Boolean get() = mode == GameMode.ONE_AND_DONE && saved.size >= Rules.ONE_AND_DONE_WORDS
 
         /** Called whenever a seat is given up, so the lobby is never left without a host. */
@@ -217,6 +230,34 @@ class LobbyManager(
                         // one: the team may be pressing it already, so a second never
                         // replaces it. (A change of board or budget clears it.)
                         if (plan == null || (plan.rev == lobby.minesRev && lobby.minesPlan == null)) lobby.minesPlan = plan
+                    }
+                }
+                is ClientMessage.SetLinkBoard -> if (boardHost(peer, "sends the scan", GameMode.LINK)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        if (message.board == lobby.linkBoard) return@change
+                        lobby.linkBoard = message.board
+                        lobby.linkRev++
+                        lobby.linkPlan = null
+                        lobby.linkStep = 0
+                        log.info("lobby {}: {}", lobby.id, if (message.board == null) "new round" else "board scanned")
+                    }
+                }
+                is ClientMessage.SetLinkPlan -> if (boardHost(peer, "plans", GameMode.LINK)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        val plan = message.plan
+                        // Planned for a board since changed: nobody should see it. A newer plan
+                        // for the board as it stands replaces the last -- the host plans again
+                        // when someone joins or leaves before the first press -- and a plan
+                        // that changes who presses what starts from the first pair.
+                        if (plan != null && plan.rev != lobby.linkRev) return@change
+                        if (plan?.turns != lobby.linkPlan?.turns || plan?.players != lobby.linkPlan?.players) lobby.linkStep = 0
+                        lobby.linkPlan = plan
+                    }
+                }
+                is ClientMessage.SetLinkStep -> if (boardHost(peer, "steps", GameMode.LINK)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        val turns = lobby.linkPlan?.turns?.size ?: 0
+                        lobby.linkStep = message.step.coerceIn(0, turns)
                     }
                 }
                 is ClientMessage.Ping, is ClientMessage.Jumble -> Unit
@@ -497,7 +538,9 @@ class LobbyManager(
     private fun stateOf(lobby: Lobby): String {
         val each = lobby.players.values.map { LetterMask.of(it.letters) }.toIntArray()
         val everyone = each.fold(0) { m, p -> m or p }
-        if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW || lobby.mode == GameMode.MINES) {
+        if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW || lobby.mode == GameMode.MINES ||
+            lobby.mode == GameMode.LINK
+        ) {
             // Numbers, a floor or a wall, not letters: there are no words to look for.
         } else if (lobby.mode == GameMode.ONE_AND_DONE) {
             // Worked out only when the host submits: see [solve].
@@ -543,6 +586,10 @@ class LobbyManager(
                 minesRev = lobby.minesRev,
                 budget = lobby.budget,
                 minesPlan = lobby.minesPlan,
+                linkBoard = lobby.linkBoard,
+                linkRev = lobby.linkRev,
+                linkPlan = lobby.linkPlan,
+                linkStep = lobby.linkStep,
             ),
         )
     }

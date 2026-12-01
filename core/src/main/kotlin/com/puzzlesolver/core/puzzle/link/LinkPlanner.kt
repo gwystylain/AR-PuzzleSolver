@@ -90,15 +90,11 @@ object LinkPlanner {
         val lastOf = IntArray(m) { e -> pairs[e / 2][1 - e % 2] }
         val inside = pairs.sumOf { d(it[0], it[1]).toDouble() }.toFloat()
 
-        val order: IntArray
-        val optimal: Boolean
-        if (n <= MAX_EXACT_PAIRS) {
-            order = exact(n, m, firstOf, lastOf, ::d, ::fromStart)
-            optimal = true
-        } else {
-            order = heuristic(n, firstOf, lastOf, ::d, ::fromStart)
-            optimal = false
-        }
+        val hop = FloatArray(m * m)
+        for (e in 0 until m) for (f in 0 until m) hop[e * m + f] = d(lastOf[e], firstOf[f])
+        val init = FloatArray(m) { e -> fromStart(firstOf[e]) }
+        val optimal = n <= MAX_EXACT_PAIRS
+        val order = if (optimal) shortestOrder(n, hop, init) else searchedOrder(n, hop, init)
         var between = fromStart(firstOf[order[0]])
         for (k in 1 until order.size) between += d(lastOf[order[k - 1]], firstOf[order[k]])
         return Path(
@@ -110,22 +106,41 @@ object LinkPlanner {
         )
     }
 
-    /** Held-Karp over pairs, each with two ways round. Returns the ends in walking order. */
-    private fun exact(
-        n: Int,
-        m: Int,
-        firstOf: IntArray,
-        lastOf: IntArray,
-        d: (Int, Int) -> Float,
-        fromStart: (Int) -> Float,
-    ): IntArray {
-        val hop = FloatArray(m * m)
-        for (e in 0 until m) for (f in 0 until m) hop[e * m + f] = d(lastOf[e], firstOf[f])
+    /**
+     * Held-Karp over [n] pairs, each with two ways round: end e = 2p + s is pair p taken the
+     * s-th way. [hop] (2n by 2n) is the cost of end f straight after end e, and [init] the cost
+     * of starting with e -- infinite where a walk may not start. Returns the ends in order,
+     * the cheapest there is. [LinkTeamPlanner] puts its own costs in the same frame.
+     */
+    internal fun shortestOrder(n: Int, hop: FloatArray, init: FloatArray): IntArray {
+        val m = 2 * n
+        val sets = 1 shl n
+        val (cost, from) = heldKarp(n, hop, init)
+        val full = sets - 1
+        var end = 0
+        for (e in 1 until m) if (cost[full * m + e] < cost[full * m + end]) end = e
+        val order = IntArray(n)
+        var mask = full
+        for (k in n - 1 downTo 0) {
+            order[k] = end
+            val prev = from[mask * m + end].toInt()
+            mask = mask and (1 shl (end / 2)).inv()
+            end = prev
+        }
+        return order
+    }
 
+    /**
+     * Held-Karp's tables for [shortestOrder]'s question: at `mask * 2n + e`, the least cost of
+     * having taken the pairs in mask and ending with end e, and the end before it on that walk
+     * (-1 for a walk's first end).
+     */
+    internal fun heldKarp(n: Int, hop: FloatArray, init: FloatArray): Pair<FloatArray, ByteArray> {
+        val m = 2 * n
         val sets = 1 shl n
         val cost = FloatArray(sets * m) { Float.POSITIVE_INFINITY }
         val from = ByteArray(sets * m) { -1 }
-        for (e in 0 until m) cost[(1 shl (e / 2)) * m + e] = fromStart(firstOf[e])
+        for (e in 0 until m) cost[(1 shl (e / 2)) * m + e] = init[e]
 
         for (mask in 1 until sets) {
             val base = mask * m
@@ -148,38 +163,25 @@ object LinkPlanner {
                 }
             }
         }
-
-        val full = sets - 1
-        var end = 0
-        for (e in 1 until m) if (cost[full * m + e] < cost[full * m + end]) end = e
-        val order = IntArray(n)
-        var mask = full
-        for (k in n - 1 downTo 0) {
-            order[k] = end
-            val prev = from[mask * m + end].toInt()
-            mask = mask and (1 shl (end / 2)).inv()
-            end = prev
-        }
-        return order
+        return cost to from
     }
 
-    /** Nearest-neighbour from every starting end, then moves of one pair until none helps. */
-    private fun heuristic(
-        n: Int,
-        firstOf: IntArray,
-        lastOf: IntArray,
-        d: (Int, Int) -> Float,
-        fromStart: (Int) -> Float,
-    ): IntArray {
+    /**
+     * [shortestOrder]'s question for more pairs than it can take: nearest-neighbour from every
+     * end a walk may start at, then moves of one pair until none helps. Good, not best.
+     */
+    internal fun searchedOrder(n: Int, hop: FloatArray, init: FloatArray): IntArray {
+        val m = 2 * n
         fun length(order: IntArray): Float {
-            var t = fromStart(firstOf[order[0]])
-            for (k in 1 until order.size) t += d(lastOf[order[k - 1]], firstOf[order[k]])
+            var t = init[order[0]]
+            for (k in 1 until order.size) t += hop[order[k - 1] * m + order[k]]
             return t
         }
 
         var best: IntArray? = null
         var bestLength = Float.POSITIVE_INFINITY
-        for (e0 in 0 until 2 * n) {
+        for (e0 in 0 until m) {
+            if (init[e0] == Float.POSITIVE_INFINITY) continue
             val used = BooleanArray(n)
             val order = IntArray(n)
             order[0] = e0
@@ -187,9 +189,9 @@ object LinkPlanner {
             for (k in 1 until n) {
                 var pick = -1
                 var pickD = Float.POSITIVE_INFINITY
-                for (f in 0 until 2 * n) {
+                for (f in 0 until m) {
                     if (used[f / 2]) continue
-                    val c = d(lastOf[order[k - 1]], firstOf[f])
+                    val c = hop[order[k - 1] * m + f]
                     if (c < pickD) {
                         pickD = c
                         pick = f

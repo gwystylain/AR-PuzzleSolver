@@ -5,24 +5,43 @@ with a one-button gutter between neighbours. Every panel's pattern is lit exactl
 Press a panel, then its twin, and the pair is gone; the moment the first panel is pressed
 every panel goes dark, so the pairs have to be remembered -- or read beforehand.
 
-**How it is used.** Pick *Link* on the landing page (the screen turns sideways, as for
-Mines). Stand at one end of the wall with both bands of panels in view, tap **Scan**, and
-pan slowly to the other end. Once both ends have been seen and every panel read has its
-exact twin, the scan finishes by itself (or tap **Done**). The answer covers the camera:
+**How it is used.** Link is played as a lobby on the Spellinator server, as Mines is. Pick
+*Link* on the landing page (the screen turns sideways). One phone taps **Host and scan**;
+everyone else on the team joins that lobby from the list. The host stands at one end of
+the wall with both bands of panels in view, taps **Scan**, and pans slowly to the other
+end. Once both ends have been seen and every panel read has its exact twin, the scan
+finishes by itself (or tap **Done**), and the board goes to every phone in the lobby. Each
+phone shows:
 
 - the whole wall, every panel where it is, each named as the practice game's E labels name
   them -- **T** for the top band, **B** for the bottom, and the slot from the left;
-- the walk numbered on it: each pair's number on both of its panels (in a filled disc on
-  the one to press first, a ring on its twin), and one line, with an arrow along its middle,
-  from the pair to press now's first panel to its twin -- the only line on the board, which
-  is crowded enough with sixteen pairs' numbers;
-- **Next** at the top right to step on to the next pair (and **Back**), so the place is
-  kept however dark the wall goes, and **Rescan** at the top left. A tap on a panel jumps to
-  its pair. The walk is always the shortest there is, starting at whichever pair makes it
-  so -- the walk to the first pair is not counted;
-- **Colours** shows the panels as read, to check against the wall *before* the first
-  press -- the last moment the wall can be looked at. With **Fix** on, a tap steps a button
-  through the five colours and the pairs and walk are worked out again.
+- every panel as a plain tile with its turn number on it, and one line joining the pair
+  being pressed now -- the only line on the board, which is crowded enough with sixteen
+  pairs' numbers;
+- **Colours**, the panels as read, to check against the wall *before* the first press --
+  the last moment the wall can be looked at.
+
+Only the host has **Next** and **Back** (top right) and **Rescan** (top left, a new scan
+for everyone); every phone follows the host's step. On the host's phone a tap on a panel
+jumps to its pair, and in Colours, **Fix** steps a button through the five colours: the
+corrected board goes to everyone and is planned again.
+
+### Who presses what
+
+The host's phone plans for whoever is in the lobby when the board comes in, and plans
+again if someone joins or leaves before the host steps past the first pair
+(`LinkTeamPlanner`, `LinkLobbyPlanner`):
+
+| Players | Who presses | The plan | On screen |
+| --- | --- | --- | --- |
+| 1 | The host, both panels of every pair | The shortest walk between pairs, from wherever makes it shortest | Each pair's number in a filled disc on the panel to press first and a ring on its twin; the pair now orange, with an arrow along its line |
+| 2 | Every pair split: the host one panel, the other player its twin, both at once | Each pair takes as long as the longer of the two walks to it, and that is made as short as it can be over the round (ties go to less walking in all) | Each number in the colour of the player who presses it, this phone's own ringed in white; the pair now joined by a line, this phone's panel in it outlined in green, the other in white. A green line at the top: the host's own panel and their partner's; the other player's "Your turn: B9" |
+| 3 or more | The host one panel of every pair; the others the twins, in turn (P2, P3, P2, P3, ... or P2, P3, P4, P2, ...) | The host's walk is the shortest there is that starts at an end of the wall -- on the practice board, one slot along or straight down at a time. Of the host walks that short, the one that leaves the others the least running | The same, and on a phone whose turn it is not, a red warning -- "Not your turn: P3's. Yours next: B9" -- with that panel outlined in red, so it can be found while the other presses but plainly not pressed yet |
+
+The wall takes presses two at a time, a panel and then its twin, so a pair has to be
+finished before the next starts: press only when it is your pair, and the host taps Next
+once both are in. Once the host has stepped past the first pair the plan stays as it is,
+whoever comes or goes.
 
 ## The rules, from the practice game
 
@@ -116,6 +135,18 @@ programming over subsets (Held-Karp): 2^16 sets times 32 places to stand, about 
 a desktop. Distances are straight lines between panel middles, in buttons. On the
 practice board the user sent it is 60 buttons of walking between pairs, against 433 in all.
 
+**A team's walks** (`LinkTeamPlanner`) are the same search with other costs. Two players:
+each pair taken one way round or the other decides who stands where, and the cost of a
+step is the longer of the two walks to the next pair, plus a tenth of both. Three or more:
+the cost of a step is the host's walk alone, and the walk may only start on a panel in the
+first or last column. The band below is four buttons down, as far as the next slot is
+along, so many host walks tie for shortest; Held-Karp's table, walked back from the end,
+gives every one of them, and a depth-first search through them -- the others' running
+added up from the end, a branch running more than the best found dropped -- picks the one
+that leaves the others the least. About 50 ms for sixteen pairs on a desktop. On the
+practice board the host walks 60 buttons with three or four players; with three, the
+other two run 172 and 157.
+
 ## Tests
 
 - `LinkPlannerTest`: the practice board (the screenshot the user sent, read off its
@@ -140,25 +171,27 @@ Every scan keeps itself on the phone under `files/link/<date-time>/` -- the fram
 `frames.txt`, the scanner's log in `scan.txt`, and the board, pairs and walk in
 `board.txt`. `tools/collect-session.sh` brings them off.
 
-A board can be put on the answer screen without a wall:
+A board can be sent to the lobby as though the host had just scanned it, from a phone
+hosting a Link lobby:
 
 ```bash
+adb shell am broadcast -a com.puzzlesolver.app.DEBUG -p com.puzzlesolver.app --ez linkhost true
 adb shell am broadcast -a com.puzzlesolver.app.DEBUG -p com.puzzlesolver.app --es linkboard "<row>/<row>/..."
 ```
 
 in `board.txt`'s letters (R Y G B P, `.` for dark). `linkscan`, `linkfinish` and
-`linkrescan` (booleans) press the buttons.
+`linkrescan` (booleans) press the scan's buttons, and `linkstep` (an int) sets the step.
 
 ## Not yet verified
 
-- **Anything in the room.** No frame of the real Link wall has been seen: its size, the
-  gutters, whether the wall's own unlit buttons show at the preset, and above all what
-  purple looks like on this camera. The first scan is kept for `LinkReplay`.
-- **A scan on the phone.** Seen on the CPH2655 at a desk on 2026-11-26: picking Link turns
-  the screen sideways and the camera takes the preset (1/250 s, ISO 100, white balance
-  locked, honoured), reading about 23 frames a second at 9 ms of scan each; the practice
-  board, put on the answer with `linkboard`, plans in 345 ms, and Next, Colours and Fix
-  all work, with the header and the whole board on screen at once. Nothing
-  has been scanned with it yet, even off a monitor.
+- **The room.** Scanned there on 2026-11-30, alone: the scanning and the matching worked
+  well (the user).
+- **The team plans on phones.** Seen on the CPH2655 on 2026-12-01 against a local server,
+  the other players seated from a desk: alone, two, three and four players, from the
+  host's side and a player's (the red warning with the next panel outlined, then green on
+  their turn), Next and Back followed everywhere, a plan made again when someone joined or
+  left before the first step and kept after it, and Rescan. Not yet played by a team at
+  the wall, and nobody has timed whether two players splitting the pairs, or the others
+  taking turns, beats one walking alone.
 - **The cost of a step.** The walk counts a button of reaching up or down the same as a
   button of walking sideways.
