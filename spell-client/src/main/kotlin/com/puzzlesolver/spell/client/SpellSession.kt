@@ -16,6 +16,8 @@ import com.puzzlesolver.spell.Protocol
 import com.puzzlesolver.spell.Rules
 import com.puzzlesolver.spell.SequenceBoard
 import com.puzzlesolver.spell.ServerMessage
+import com.puzzlesolver.spell.SpotBoard
+import com.puzzlesolver.spell.SpotResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,12 +31,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -97,6 +103,42 @@ class SpellSession(
     private val _state = MutableStateFlow(SpellState())
     val state: StateFlow<SpellState> = _state.asStateFlow()
 
+    /**
+     * Spot's pictures, over plain HTTP beside the socket: the same connection pool, but with
+     * timeouts, since a picture that stalls must not hang for ever the way a quiet socket may.
+     */
+    private val pictureHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .readTimeout(PICTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(PICTURE_TIMEOUT_SECONDS * 2, TimeUnit.SECONDS)
+            .build()
+    }
+    private val pictureScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Spot: pictures to go up, in the order given, one at a time by one sender ([uploader]).
+     * On a slow link pictures sent all at once share it and all arrive at the end; one at a
+     * time, the first -- the crops round the differences -- arrive in a fraction of a second,
+     * and over one connection rather than a handshake each.
+     */
+    private val uploadQueue = Channel<Upload>(Channel.UNLIMITED)
+    private var uploader: Job? = null
+
+    /** The round whose pictures are still wanted; any other's are given up on. */
+    @Volatile
+    private var uploadsFor: String? = null
+
+    private class Upload(val round: String, val picture: Int, val bytes: ByteArray)
+
+    /**
+     * The seat, for the picture calls that run off the inbox coroutine: set by [publish]
+     * whenever this phone holds a seat's token, null when it holds none.
+     */
+    @Volatile
+    private var pictureSeat: PictureSeat? = null
+
+    private data class PictureSeat(val lobby: String, val player: Int, val token: String)
+
     init {
         scope.launch {
             for (task in inbox) {
@@ -132,6 +174,8 @@ class SpellSession(
         post {
             halt()
             scope.cancel()
+            pictureScope.cancel()
+            uploadQueue.close()
         }
         inbox.close()
     }
@@ -383,6 +427,85 @@ class SpellSession(
         publish()
     }
 
+    /** Spot, host only: how many photos of the round are kept. A value, shown here at once. */
+    fun setSpotTaken(taken: Int) = post {
+        if (!hostsSpot()) return@post
+        if (taken !in 0..SpotBoard.PHOTOS) return@post
+        val change = PendingSpotTaken(++seq, taken)
+        pendingSpotTaken = change
+        if (seated) {
+            send(ClientMessage.SetSpotTaken(change.seq, taken))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /**
+     * Spot, host only: the round's answer, or null for a new round, which also counts the
+     * photos back to none. Pictures still going up for any other round are given up on.
+     */
+    fun setSpotResult(result: SpotResult?) = post {
+        if (!hostsSpot()) return@post
+        if (result != null && !SpotBoard.isValid(result)) return@post
+        val change = PendingSpotResult(++seq, result)
+        pendingSpotResult = change
+        if (result == null) pendingSpotTaken = null
+        dropUploads(keep = result?.round)
+        if (seated) {
+            send(ClientMessage.SetSpotResult(change.seq, result))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
+    /**
+     * Spot, host only: picture [picture] of [round] -- a photo's crop, or the background at
+     * [SpotBoard.BACKGROUND] -- as a JPEG or WebP. Sent over HTTP after every picture given
+     * before it, and tried again -- through a dropped link, a server restarting -- until it is
+     * in, the round changes, or the server says no for good.
+     */
+    fun putSpotPicture(round: String, picture: Int, bytes: ByteArray) = post {
+        if (!SpotBoard.isValidRound(round) || !SpotBoard.isPicture(picture)) return@post
+        if (bytes.size > SpotBoard.MAX_PICTURE_BYTES) {
+            log("spot: picture $picture of $round is ${bytes.size} bytes, over the limit")
+            return@post
+        }
+        uploadsFor = round
+        uploadQueue.trySend(Upload(round, picture, bytes))
+        if (uploader == null) {
+            uploader = pictureScope.launch {
+                for (next in uploadQueue) if (next.round == uploadsFor) upload(next)
+            }
+        }
+    }
+
+    /**
+     * Spot: picture [picture] of [round] from the lobby this phone is seated in, or null when
+     * it is not there (yet) or cannot be fetched now. Tried once; the caller asks again when
+     * the lobby says it has come.
+     */
+    suspend fun spotPicture(round: String, picture: Int): ByteArray? = withContext(Dispatchers.IO) {
+        val seat = pictureSeat ?: return@withContext null
+        val request = Request.Builder()
+            .url(pictureUrl(seat, round, picture))
+            .header(Protocol.PLAYER_HEADER, seat.player.toString())
+            .header(Protocol.TOKEN_HEADER, seat.token)
+            .get()
+            .build()
+        try {
+            pictureHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    log("spot: picture $picture of $round: HTTP ${response.code}")
+                    return@withContext null
+                }
+                response.body?.bytes()?.takeIf { it.size <= SpotBoard.MAX_PICTURE_BYTES }
+            }
+        } catch (e: IOException) {
+            log("spot: picture $picture of $round: ${e.message}")
+            null
+        }
+    }
+
     /** Host only: Sequence, wipe every number and the count; Jigsaw, every region. */
     fun resetBoard() = post {
         if (!hostsReset()) return@post
@@ -425,11 +548,17 @@ class SpellSession(
     private data class PendingLinkBoard(val seq: Long, val board: String?)
     private data class PendingLinkPlan(val seq: Long, val plan: LinkPlan?)
     private data class PendingLinkStep(val seq: Long, val step: Int)
+    private data class PendingSpotTaken(val seq: Long, val taken: Int)
+    private data class PendingSpotResult(val seq: Long, val result: SpotResult?)
 
     /** Link: the host's changes that the server has not yet acknowledged. */
     private var pendingLinkBoard: PendingLinkBoard? = null
     private var pendingLinkPlan: PendingLinkPlan? = null
     private var pendingLinkStep: PendingLinkStep? = null
+
+    /** Spot: the host's count and answer that the server has not yet acknowledged. */
+    private var pendingSpotTaken: PendingSpotTaken? = null
+    private var pendingSpotResult: PendingSpotResult? = null
 
     /** Mines: changes made here that the server has not yet acknowledged. */
     private var pendingMinesBoard: PendingMinesBoard? = null
@@ -630,6 +759,8 @@ class SpellSession(
             pendingLinkBoard?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkBoard(it.seq, it.board)) }
             pendingLinkPlan?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkPlan(it.seq, it.plan)) }
             pendingLinkStep?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkStep(it.seq, it.step)) }
+            pendingSpotTaken?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetSpotTaken(it.seq, it.taken)) }
+            pendingSpotResult?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetSpotResult(it.seq, it.result)) }
         }
         for ((_, m) in unsent.sortedBy { it.first }) send(m)
         if (unsent.isNotEmpty()) changeSentAt = now()
@@ -646,6 +777,7 @@ class SpellSession(
                 Game.JIGSAW -> "Jigsaw"
                 Game.MINES -> "Mines lobbies"
                 Game.LINK -> "Link lobbies"
+                Game.SPOT -> "Spot lobbies"
                 else -> "Sequence"
             }
             notify("The server is older than $name and needs updating")
@@ -672,6 +804,8 @@ class SpellSession(
         pendingLinkBoard?.let { if (mine.ack >= it.seq) pendingLinkBoard = null }
         pendingLinkPlan?.let { if (mine.ack >= it.seq) pendingLinkPlan = null }
         pendingLinkStep?.let { if (mine.ack >= it.seq) pendingLinkStep = null }
+        pendingSpotTaken?.let { if (mine.ack >= it.seq) pendingSpotTaken = null }
+        pendingSpotResult?.let { if (mine.ack >= it.seq) pendingSpotResult = null }
         // Counting is the host's; if that is no longer this phone, the server would refuse
         // these for ever, so they are dropped rather than resent.
         if (message.host != me) {
@@ -682,6 +816,9 @@ class SpellSession(
             pendingLinkBoard = null
             pendingLinkPlan = null
             pendingLinkStep = null
+            pendingSpotTaken = null
+            pendingSpotResult = null
+            dropUploads(keep = null)
         }
     }
 
@@ -815,6 +952,9 @@ class SpellSession(
         pendingLinkBoard = null
         pendingLinkPlan = null
         pendingLinkStep = null
+        pendingSpotTaken = null
+        pendingSpotResult = null
+        dropUploads(keep = null)
         store.clear()
     }
 
@@ -905,6 +1045,78 @@ class SpellSession(
         return latest?.linkStep ?: 0
     }
 
+    /** Spot: seated in a lobby whose state has come, and which is a Spot lobby. */
+    private fun onSpot(): Boolean = lobby != null && latest?.mode == GameMode.SPOT
+
+    private fun hostsSpot(): Boolean = onSpot() && me != null && me == latest?.host
+
+    /** Spot: the answer as set here, or as the server has it. */
+    private fun shownSpotResult(): SpotResult? {
+        pendingSpotResult?.let { return it.result }
+        return latest?.spotResult
+    }
+
+    /** Spot: the count as set here, or as the server has it. */
+    private fun shownSpotTaken(): Int {
+        pendingSpotTaken?.let { return it.taken }
+        pendingSpotResult?.let { return it.result?.photos?.size ?: 0 }
+        return latest?.spotTaken ?: 0
+    }
+
+    /** Spot: which of the shown answer's pictures the server has; none for an answer not yet its. */
+    private fun shownSpotPictures(): Int {
+        val server = latest ?: return 0
+        val shown = shownSpotResult() ?: return 0
+        return if (server.spotResult?.round == shown.round) server.spotPictures else 0
+    }
+
+    /** Gives up on every picture still to go up, but [keep]'s. */
+    private fun dropUploads(keep: String?) {
+        uploadsFor = keep
+    }
+
+    /** One picture up, tried until it is in or there is no point; runs on [pictureScope]. */
+    private suspend fun upload(next: Upload) {
+        val round = next.round
+        val photo = next.picture
+        val body = next.bytes.toRequestBody(if (SpotBoard.isWebp(next.bytes)) WEBP else JPEG)
+        var wait = 0L
+        val started = now()
+        while ((now() - started) / 1_000_000 < UPLOAD_GIVE_UP_MILLIS && round == uploadsFor) {
+            if (wait > 0) delay(wait)
+            wait = (wait * 2).coerceIn(500, 5_000)
+            val seat = pictureSeat ?: continue
+            val request = Request.Builder()
+                .url(pictureUrl(seat, round, photo))
+                .header(Protocol.PLAYER_HEADER, seat.player.toString())
+                .header(Protocol.TOKEN_HEADER, seat.token)
+                .put(body)
+                .build()
+            val code = try {
+                pictureHttp.newCall(request).execute().use { it.code }
+            } catch (e: IOException) {
+                log("spot: picture $photo of $round not sent: ${e.message}")
+                continue
+            }
+            when {
+                code in 200..299 -> {
+                    log("spot: picture $photo of $round sent, ${next.bytes.size} bytes")
+                    return
+                }
+                // Not this phone's to send, or not a picture the server will ever take.
+                code in 400..499 && code != 408 && code != 429 -> {
+                    log("spot: picture $photo of $round refused, HTTP $code")
+                    return
+                }
+                else -> log("spot: picture $photo of $round not taken yet, HTTP $code")
+            }
+        }
+        if (round == uploadsFor) log("spot: gave up on picture $photo of $round")
+    }
+
+    private fun pictureUrl(seat: PictureSeat, round: String, photo: Int): String =
+        ServerAddress.httpBase(server) + "${Protocol.SPOT_PATH}/${seat.lobby}/$round/$photo"
+
     /** The host of a lobby with something to reset: Sequence's board or Jigsaw's floor. */
     private fun hostsReset(): Boolean = (onBoard() || onFloor()) && me != null && me == latest?.host
 
@@ -980,6 +1192,7 @@ class SpellSession(
                     pendingPlan?.seq ?: 0,
                 ),
                 maxOf(pendingLinkBoard?.seq ?: 0, pendingLinkPlan?.seq ?: 0, pendingLinkStep?.seq ?: 0),
+                maxOf(pendingSpotTaken?.seq ?: 0, pendingSpotResult?.seq ?: 0),
             )
             val players = server?.players.orEmpty().map {
                 if (it.id == me) it.copy(letters = letters, online = seated) else it
@@ -1025,8 +1238,16 @@ class SpellSession(
                 linkPlan = if (game == Game.LINK) shownLinkPlan() else null,
                 linkStep = if (game == Game.LINK) shownLinkStep() else 0,
                 linkCurrent = pendingLinkBoard == null,
+                spotTaken = if (game == Game.SPOT) shownSpotTaken() else 0,
+                spotResult = if (game == Game.SPOT) shownSpotResult() else null,
+                spotPictures = if (game == Game.SPOT) shownSpotPictures() else 0,
+                spotCurrent = pendingSpotTaken == null && pendingSpotResult == null,
             )
         }
+        val id = lobby
+        val player = me
+        val key = token
+        pictureSeat = if (id != null && player != null && key != null) PictureSeat(id, player, key) else null
         _state.value = SpellState(
             link = link,
             lobbies = lobbies,
@@ -1034,5 +1255,16 @@ class SpellSession(
             room = room,
             notice = notice,
         )
+    }
+
+    private companion object {
+        val JPEG = "image/jpeg".toMediaType()
+        val WEBP = "image/webp".toMediaType()
+
+        /** A picture fetch or send that takes longer than this has stalled. */
+        const val PICTURE_TIMEOUT_SECONDS = 20L
+
+        /** How long a picture is tried for before it is given up on. */
+        const val UPLOAD_GIVE_UP_MILLIS = 120_000L
     }
 }

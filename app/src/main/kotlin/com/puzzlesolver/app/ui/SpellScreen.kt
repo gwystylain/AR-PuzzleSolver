@@ -283,6 +283,7 @@ private val GameMode.title: String
         GameMode.JIGSAW -> "Jigsaw"
         GameMode.MINES -> "Mines"
         GameMode.LINK -> "Link"
+        GameMode.SPOT -> "Spot"
     }
 
 /**
@@ -291,7 +292,8 @@ private val GameMode.title: String
  */
 private val GameMode.level: Int?
     get() = when (this) {
-        GameMode.CLASSIC, GameMode.LEVELS_6_PLUS, GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK -> null
+        GameMode.CLASSIC, GameMode.LEVELS_6_PLUS, GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK,
+        GameMode.SPOT -> null
         GameMode.ONE_AND_DONE -> 4
         GameMode.TIC_TAC_TOE -> 2
     }
@@ -309,7 +311,7 @@ private val GameMode.rule: String?
 
 private val GameMode.blurb: String
     get() = when (this) {
-        GameMode.CLASSIC, GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK -> ""
+        GameMode.CLASSIC, GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK, GameMode.SPOT -> ""
         GameMode.ONE_AND_DONE -> "Three words, no letter used twice. The host submits each wave's letters and saves the word."
         GameMode.TIC_TAC_TOE -> "Only words with an O or an X in them."
         GameMode.LEVELS_6_PLUS -> "No word uses a letter twice."

@@ -108,7 +108,7 @@ internal fun WallLobbies(
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(state.lobbies, key = { it.id }) { lobby ->
-                            LobbyRow(lobby, enabled = !state.joining) { onJoin(lobby.id) }
+                            WallLobbyRow(lobby, enabled = !state.joining) { onJoin(lobby.id) }
                         }
                     }
                 }
@@ -118,7 +118,7 @@ internal fun WallLobbies(
 }
 
 @Composable
-private fun LobbyRow(lobby: LobbySummary, enabled: Boolean, onJoin: () -> Unit) {
+internal fun WallLobbyRow(lobby: LobbySummary, enabled: Boolean, onJoin: () -> Unit) {
     val full = lobby.players >= Rules.MAX_PLAYERS
     Row(
         Modifier

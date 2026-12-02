@@ -128,7 +128,8 @@ class ProtocolTest {
         assertEquals(Game.JIGSAW, GameMode.JIGSAW.game)
         assertEquals(Game.MINES, GameMode.MINES.game)
         assertEquals(Game.LINK, GameMode.LINK.game)
-        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK)
+        assertEquals(Game.SPOT, GameMode.SPOT.game)
+        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK, GameMode.SPOT)
         assertTrue(GameMode.entries.filter { it !in boards }.all { it.game == Game.SPELLINATOR })
     }
 
@@ -328,6 +329,58 @@ class ProtocolTest {
         assertEquals(listOf('W', 'B', 'R', '.', 'W'), listOf('.', 'W', 'B', 'R', '#').map { MinesBoard.next(it) })
         val plan = ClientMessage.SetMinesPlan(2, MinesPlan(5, listOf(listOf(1), listOf(9)), "x", within = false))
         assertEquals(plan, Protocol.decodeClient(Protocol.encode(plan)))
+    }
+
+    @Test
+    fun `spot messages carry a count, and an answer of boxes on the screen`() {
+        val result = SpotResult(
+            "20261124-190926",
+            listOf(
+                SpotPhoto(listOf(0.034f, 0.239f, 0.084f, 0.365f)),
+                SpotPhoto(listOf(0.948f, 0.468f, 0.975f, 0.505f), faint = true),
+                SpotPhoto(note = SpotBoard.BLANK),
+            ),
+        )
+        assertTrue(SpotBoard.isValid(result))
+        assertNull(ClientMessage.SetSpotResult(1, result).problem())
+        assertNull(ClientMessage.SetSpotResult(1, null).problem())
+        assertNull(ClientMessage.SetSpotTaken(1, 0).problem())
+        assertNull(ClientMessage.SetSpotTaken(1, SpotBoard.PHOTOS).problem())
+        assertNotNull(ClientMessage.SetSpotTaken(1, SpotBoard.PHOTOS + 1).problem())
+        assertNotNull(ClientMessage.SetSpotTaken(1, -1).problem())
+        fun bad(r: SpotResult, why: String) = assertNotNull(ClientMessage.SetSpotResult(1, r).problem(), why)
+        bad(result.copy(round = ""), "a round has a name")
+        bad(result.copy(round = "../etc"), "a name that is safe in a path")
+        bad(result.copy(round = "x".repeat(33)), "a short name")
+        bad(result.copy(photos = emptyList()), "a photo at least")
+        bad(result.copy(photos = List(SpotBoard.PHOTOS + 1) { SpotPhoto() }), "seven at most")
+        bad(result.copy(photos = listOf(SpotPhoto(listOf(0.5f, 0.5f, 0.4f, 0.6f)))), "left of right")
+        bad(result.copy(photos = listOf(SpotPhoto(listOf(0f, 0f, 1.2f, 1f)))), "on the screen")
+        bad(result.copy(photos = listOf(SpotPhoto(listOf(0f, 0f, 1f)))), "four sides")
+        bad(result.copy(photos = listOf(SpotPhoto(note = "gone"))), "a known reason")
+        bad(result.copy(photos = listOf(SpotPhoto(crop = listOf(0.5f, 0.5f, 0.4f, 0.6f)))), "a crop is a rectangle too")
+        bad(result.copy(aspect = 9f), "a screen, not a strip")
+        assertNull(ClientMessage.SetSpotResult(1, result.copy(aspect = 1.78f, photos = listOf(SpotPhoto(listOf(0.1f, 0.1f, 0.2f, 0.2f), crop = listOf(0f, 0f, 0.3f, 0.3f))))).problem())
+        // The background is the picture after the last photo's crop.
+        assertTrue(SpotBoard.isPicture(SpotBoard.BACKGROUND))
+        assertTrue(!SpotBoard.isPicture(SpotBoard.PICTURES))
+        assertTrue(SpotBoard.isJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())))
+        assertTrue(SpotBoard.isWebp("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ".toByteArray(Charsets.US_ASCII)))
+        assertTrue(!SpotBoard.isImage("GIF89a......".toByteArray(Charsets.US_ASCII)))
+        val message = ClientMessage.SetSpotResult(2, result)
+        assertEquals(message, Protocol.decodeClient(Protocol.encode(message)))
+        assertEquals(ClientMessage.SetSpotTaken(3, 4), Protocol.decodeClient(Protocol.encode(ClientMessage.SetSpotTaken(3, 4))))
+    }
+
+    @Test
+    fun `the largest spot answer fits in a frame the server reads`() {
+        // Boxes and crops to the thousandth, as the app sends them, and every photo faint and
+        // noted: more than a real answer ever carries.
+        val rect = listOf(0.999f, 0.999f, 0.999f, 0.999f)
+        val photo = SpotPhoto(rect, faint = true, note = SpotBoard.UNLINED, crop = rect)
+        val result = SpotResult("x".repeat(32), List(SpotBoard.PHOTOS) { photo }, aspect = 1.7777778f)
+        val text = Protocol.encode(ClientMessage.SetSpotResult(Long.MAX_VALUE, result))
+        assertTrue(text.toByteArray().size <= Rules.MAX_FRAME_BYTES, "${text.length} bytes")
     }
 
     @Test

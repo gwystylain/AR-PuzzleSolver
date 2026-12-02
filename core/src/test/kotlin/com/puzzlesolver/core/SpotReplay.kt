@@ -66,6 +66,8 @@ class SpotReplay {
             println("  ${files[k].name}: $line")
             val screen = photo.screen ?: continue
             out ?: continue
+            // As compared and sent to a lobby: straightened, nothing drawn on it.
+            ImageIO.write(SpotFixture.toBufferedImage(screen), "png", File(out, "${files[k].nameWithoutExtension}-screen.png"))
             val image = SpotFixture.toBufferedImage(screen)
             val g = image.createGraphics()
             g.stroke = BasicStroke(4f)

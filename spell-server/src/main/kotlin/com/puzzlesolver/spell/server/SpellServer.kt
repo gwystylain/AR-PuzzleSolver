@@ -2,19 +2,29 @@ package com.puzzlesolver.spell.server
 
 import com.puzzlesolver.spell.ErrorCode
 import com.puzzlesolver.spell.Lexicon
+import com.puzzlesolver.spell.LobbyCode
 import com.puzzlesolver.spell.Protocol
 import com.puzzlesolver.spell.Rules
 import com.puzzlesolver.spell.ServerMessage
+import com.puzzlesolver.spell.SpotBoard
+import com.puzzlesolver.spell.Token
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.plugins.origin
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
+import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.WebSockets
@@ -25,6 +35,8 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +106,61 @@ class SpellServer(
         routing {
             get("/healthz") { call.respondText("ok") }
             webSocket(Protocol.PATH) { serve() }
+            put("${Protocol.SPOT_PATH}/{lobby}/{round}/{photo}") { putPicture(call) }
+            get("${Protocol.SPOT_PATH}/{lobby}/{round}/{photo}") { getPicture(call) }
         }
+    }
+
+    // --- Spot's pictures, over HTTP -------------------------------------------
+
+    /** A picture's place, and the seat asking for it. */
+    private class PictureCall(val lobby: String, val round: String, val photo: Int, val player: Int, val token: String)
+
+    /**
+     * The picture asked about, or null when the path or the seat's headers are malformed --
+     * or the asker is a browser, turned away here as it is from the socket.
+     */
+    private fun pictureCall(call: ApplicationCall): PictureCall? {
+        if (call.request.headers[HttpHeaders.Origin] != null) return null
+        val lobby = call.parameters["lobby"]?.takeIf { LobbyCode.isValid(it) } ?: return null
+        val round = call.parameters["round"]?.takeIf { SpotBoard.isValidRound(it) } ?: return null
+        val photo = call.parameters["photo"]?.toIntOrNull()?.takeIf { SpotBoard.isPicture(it) } ?: return null
+        val player = call.request.headers[Protocol.PLAYER_HEADER]?.toIntOrNull()?.takeIf { Rules.isValidPlayer(it) }
+            ?: return null
+        val token = call.request.headers[Protocol.TOKEN_HEADER]?.takeIf { Token.isValid(it) } ?: return null
+        return PictureCall(lobby, round, photo, player, token)
+    }
+
+    /**
+     * The host's picture of one photo. Whether they may is settled before the body is read,
+     * and the body is read no further than [SpotBoard.MAX_PICTURE_BYTES], whatever it claims.
+     */
+    private suspend fun putPicture(call: ApplicationCall) {
+        val at = pictureCall(call) ?: return call.respond(HttpStatusCode.BadRequest)
+        val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (declared != null && declared > SpotBoard.MAX_PICTURE_BYTES) return call.respond(HttpStatusCode.PayloadTooLarge)
+        val may = lobbies.mayPutPicture(at.lobby, at.player, at.token)
+        if (may != LobbyManager.Access.OK) return call.respond(status(may))
+        val image = call.receiveChannel().readRemaining(SpotBoard.MAX_PICTURE_BYTES + 1L).readByteArray()
+        if (image.size > SpotBoard.MAX_PICTURE_BYTES) return call.respond(HttpStatusCode.PayloadTooLarge)
+        // A JPEG or a WebP, by its first bytes; anything else is not a picture of the screen.
+        if (!SpotBoard.isImage(image)) return call.respond(HttpStatusCode.UnsupportedMediaType)
+        val answer = lobbies.putPicture(at.lobby, at.player, at.token, at.round, at.photo, image)
+        call.respond(if (answer == LobbyManager.Access.OK) HttpStatusCode.NoContent else status(answer))
+    }
+
+    private suspend fun getPicture(call: ApplicationCall) {
+        val at = pictureCall(call) ?: return call.respond(HttpStatusCode.BadRequest)
+        val (answer, image) = lobbies.picture(at.lobby, at.player, at.token, at.round, at.photo)
+        if (image == null) return call.respond(status(answer))
+        call.respondBytes(image, if (SpotBoard.isWebp(image)) WEBP else ContentType.Image.JPEG)
+    }
+
+    private fun status(access: LobbyManager.Access): HttpStatusCode = when (access) {
+        LobbyManager.Access.OK -> HttpStatusCode.OK
+        LobbyManager.Access.NO_LOBBY, LobbyManager.Access.NONE -> HttpStatusCode.NotFound
+        LobbyManager.Access.NOT_SEATED, LobbyManager.Access.NOT_HOST -> HttpStatusCode.Forbidden
+        LobbyManager.Access.FULL -> HttpStatusCode.InsufficientStorage
     }
 
     private suspend fun DefaultWebSocketServerSession.serve() {
@@ -211,6 +277,7 @@ class SpellServer(
         private const val OUTBOUND_QUEUE = 64
         private const val MAX_STRIKES = 20
         private const val DRAIN_MILLIS = 1_000L
+        private val WEBP = ContentType("image", "webp")
         private val log = LoggerFactory.getLogger(SpellServer::class.java)
     }
 }

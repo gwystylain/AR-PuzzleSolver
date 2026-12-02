@@ -25,6 +25,17 @@ object Protocol {
      */
     const val PATH = "/v1/ws"
 
+    /**
+     * Where a Spot lobby's pictures are put and fetched, over plain HTTP beside the socket:
+     * `PUT` and `GET` on `/v1/spot/{lobby}/{round}/{picture}`, with the seat's [PLAYER_HEADER]
+     * and [TOKEN_HEADER]. A picture is a photo's crop round its difference (0 on) or the
+     * round's background ([SpotBoard.BACKGROUND]). A socket message is held to
+     * [Rules.MAX_FRAME_BYTES]; a picture is ten to fifty times that. See [SpotBoard].
+     */
+    const val SPOT_PATH = "/v1/spot"
+    const val PLAYER_HEADER = "X-Spell-Player"
+    const val TOKEN_HEADER = "X-Spell-Token"
+
     val json: Json = Json {
         classDiscriminator = "t"
         // New fields can be added to either side without breaking the other.
@@ -196,6 +207,23 @@ sealed interface ClientMessage {
     @SerialName("link_step")
     data class SetLinkStep(val seq: Long, val step: Int) : ClientMessage
 
+    /**
+     * Spot, from the host only: how many photos of the round they have kept, so everyone else
+     * can see it coming. A value, so a resend never counts twice.
+     */
+    @Serializable
+    @SerialName("spot_taken")
+    data class SetSpotTaken(val seq: Long, val taken: Int) : ClientMessage
+
+    /**
+     * Spot, from the host only: the round's answer, or null for a new round -- which also
+     * puts the count back to nothing and drops the round's pictures. The pictures themselves
+     * go over HTTP; see [Protocol.SPOT_PATH].
+     */
+    @Serializable
+    @SerialName("spot_result")
+    data class SetSpotResult(val seq: Long, val result: SpotResult? = null) : ClientMessage
+
     /** Echoed straight back as [ServerMessage.Pong], to time the round trip and prove the link is alive. */
     @Serializable
     @SerialName("ping")
@@ -294,6 +322,16 @@ sealed interface ClientMessage {
             step !in 0..LinkBoard.MAX_TURNS -> "bad step"
             else -> null
         }
+        is SetSpotTaken -> when {
+            seq < 0 -> "bad seq"
+            taken !in 0..SpotBoard.PHOTOS -> "bad count"
+            else -> null
+        }
+        is SetSpotResult -> when {
+            seq < 0 -> "bad seq"
+            result != null && !SpotBoard.isValid(result) -> "bad result"
+            else -> null
+        }
     }
 }
 
@@ -377,6 +415,16 @@ sealed interface ServerMessage {
         val linkPlan: LinkPlan? = null,
         /** Link: the turn of the plan being pressed now, from 0; the plan's length once it is done. */
         val linkStep: Int = 0,
+        /** Spot: how many photos of this round the host has kept. */
+        val spotTaken: Int = 0,
+        /** Spot: the round's answer, once the host has compared the photos; null until then. */
+        val spotResult: SpotResult? = null,
+        /**
+         * Spot: which of [spotResult]'s pictures the server has, bit `n` for picture `n` --
+         * photo `n`'s crop, or the background at [SpotBoard.BACKGROUND] -- so a phone knows
+         * what it can fetch. 0 with no result.
+         */
+        val spotPictures: Int = 0,
     ) : ServerMessage
 
     /** You have left; you are browsing again. */
@@ -462,6 +510,14 @@ enum class GameMode {
      */
     @SerialName("link")
     LINK,
+
+    /**
+     * The screen of pictures: the host photographs every picture and compares them, and the
+     * answer -- each photo with its difference boxed -- goes to everyone. Listed apart. See
+     * [SpotBoard].
+     */
+    @SerialName("spot")
+    SPOT,
     ;
 
     /** Whose lobby list a lobby playing this appears in. */
@@ -471,6 +527,7 @@ enum class GameMode {
             JIGSAW -> Game.JIGSAW
             MINES -> Game.MINES
             LINK -> Game.LINK
+            SPOT -> Game.SPOT
             else -> Game.SPELLINATOR
         }
 }
@@ -495,6 +552,9 @@ enum class Game {
 
     @SerialName("link")
     LINK,
+
+    @SerialName("spot")
+    SPOT,
 }
 
 /**
@@ -733,6 +793,98 @@ data class LinkPlan(
 @Serializable
 data class LinkTurn(val host: Int, val other: Int, val by: Int)
 
+/**
+ * A Spot lobby's round: the host's photos of the screen, one per picture the room shows, and
+ * the answer for each once they have been compared on the host's phone.
+ *
+ * The answer is small and goes in the lobby's state; the pictures go over HTTP to
+ * [Protocol.SPOT_PATH], since a socket message is held to [Rules.MAX_FRAME_BYTES]. A round is
+ * named by the host ([SpotResult.round]), so a picture can be put before or after the answer
+ * that it belongs to.
+ *
+ * The pictures are not the photos. Every photo is the same picture but for one thing, so the
+ * round's picture is sent once -- the [BACKGROUND], the photos' per-pixel median, which is
+ * the picture with no difference in it -- and each photo only as the part of it round its
+ * difference, at full resolution ([SpotPhoto.crop]). A phone puts each photo back together
+ * as the background with that photo's crop laid over it. In the room the link can be 50 KB/s:
+ * seven whole photos were 660 KB, a quarter of a minute each way; this is 40 to 70 KB.
+ */
+object SpotBoard {
+    /** Photos in a round: one per picture the room shows. */
+    const val PHOTOS = 7
+
+    /** The background's picture number; the photos' crops are 0 to [PHOTOS] - 1. */
+    const val BACKGROUND = PHOTOS
+
+    /** Pictures in a round: a crop for each photo, and the background. */
+    const val PICTURES = PHOTOS + 1
+
+    /** The largest picture the server keeps. A whole screen 960 wide as a JPEG is about 100 KB. */
+    const val MAX_PICTURE_BYTES = 400_000
+
+    fun isPicture(picture: Int): Boolean = picture in 0 until PICTURES
+
+    /** Whether [bytes] are an image this lobby passes on: a JPEG, or a WebP. */
+    fun isImage(bytes: ByteArray): Boolean = isJpeg(bytes) || isWebp(bytes)
+
+    fun isJpeg(bytes: ByteArray): Boolean =
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+
+    /** `RIFF`, four bytes of length, `WEBP`. */
+    fun isWebp(bytes: ByteArray): Boolean =
+        bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
+
+    /** Why a photo was left out of the comparison: no picture on the screen in it. */
+    const val BLANK = "blank"
+
+    /** ...it could not be lined up with the others. */
+    const val UNLINED = "unlined"
+
+    /** ...the screen was not found in it. */
+    const val LOST = "lost"
+
+    val NOTES = setOf(BLANK, UNLINED, LOST)
+
+    private val ROUND = Regex("[0-9A-Za-z_-]{1,32}")
+
+    fun isValidRound(round: String): Boolean = ROUND.matches(round)
+
+    fun isValid(result: SpotResult): Boolean =
+        isValidRound(result.round) && result.photos.size in 1..PHOTOS && result.photos.all { isValid(it) } &&
+            (result.aspect == 0f || result.aspect in 0.2f..5f)
+
+    private fun isValid(photo: SpotPhoto): Boolean {
+        if (photo.note != null && photo.note !in NOTES) return false
+        return isRect(photo.box) && isRect(photo.crop)
+    }
+
+    /** Null, or `left, top, right, bottom` on the screen, each a fraction of it. */
+    private fun isRect(rect: List<Float>?): Boolean =
+        rect == null || (rect.size == 4 && rect.all { it in 0f..1f } && rect[0] <= rect[2] && rect[1] <= rect[3])
+}
+
+/**
+ * A Spot round's answer: [photos] in the order taken, for the round the host named [round],
+ * on a screen [aspect] times as wide as it is tall -- 0 where that is not known -- so a card
+ * can be laid out before its background has come.
+ */
+@Serializable
+data class SpotResult(val round: String, val photos: List<SpotPhoto>, val aspect: Float = 0f)
+
+/**
+ * One photo's answer: its difference as `left, top, right, bottom`, each a fraction of the
+ * straightened screen, or null where there is none; whether that is [faint] and worth
+ * checking by eye; why it was left out of the comparison ([SpotBoard.NOTES]), if it was;
+ * and where on the screen its picture -- the crop round the difference -- goes, if it has one.
+ */
+@Serializable
+data class SpotPhoto(
+    val box: List<Float>? = null,
+    val faint: Boolean = false,
+    val note: String? = null,
+    val crop: List<Float>? = null,
+)
+
 /** The rule of a Tic-Tac-Toe lobby. */
 object TicTacToe {
     /** A word must have at least one of these, as a [LetterMask]. */
@@ -779,8 +931,8 @@ object ErrorCode {
     /**
      * Only a One and Done 2.0 lobby's host saves its words, only a Sequence lobby's host counts
      * or resets, only a Jigsaw lobby's host resets, only a Mines lobby's host sends the
-     * board and the plan, and only a Link lobby's host sends the board and the plan and steps
-     * through it.
+     * board and the plan, only a Link lobby's host sends the board and the plan and steps
+     * through it, and only a Spot lobby's host sends the count, the answer and the pictures.
      */
     const val NOT_HOST = "not_host"
 }

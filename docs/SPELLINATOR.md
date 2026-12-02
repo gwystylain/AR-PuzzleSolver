@@ -11,8 +11,9 @@ NAS. Nothing else in the app touches the network except [Jumble](#jumble), the s
 list played alone, [Sequence](SEQUENCE.md), a board of numbers shared the same way, and
 [Jigsaw](JIGSAW.md), a floor read from photos and shared the same way, and the
 [Mines](BOMB_PUZZLE.md#played-as-a-lobby) wall, scanned by the host and planned for everyone,
-and the [Link](LINK_PUZZLE.md) wall, scanned by the host and split between the team; all
-six talk only to that server.
+the [Link](LINK_PUZZLE.md) wall, scanned by the host and split between the team, and the
+[Spot](SPOT_PUZZLE.md#played-as-a-lobby) screen, photographed by the host and compared for
+everyone; all seven talk only to that server.
 
 ## Playing
 
@@ -220,7 +221,7 @@ a future protocol can be served alongside this one.
 
 | Phone sends | Meaning |
 | --- | --- |
-| `browse {game}` | Send me the lobby list, now and on every change: `spellinator` (the default), [`sequence`](SEQUENCE.md), [`jigsaw`](JIGSAW.md), [`mines`](BOMB_PUZZLE.md#played-as-a-lobby) or [`link`](LINK_PUZZLE.md) |
+| `browse {game}` | Send me the lobby list, now and on every change: `spellinator` (the default), [`sequence`](SEQUENCE.md), [`jigsaw`](JIGSAW.md), [`mines`](BOMB_PUZZLE.md#played-as-a-lobby), [`link`](LINK_PUZZLE.md) or [`spot`](SPOT_PUZZLE.md#played-as-a-lobby) |
 | `host {mode}` / `join {lobby}` | Seat me; `host` opens a lobby playing `classic`, `one_and_done`, `tic_tac_toe` or `levels_6_plus` |
 | `resume {lobby, player, token}` | Give me back my seat after a dropped connection |
 | `letters {seq, letters}` | My letters are now these |
@@ -232,6 +233,7 @@ a future protocol can be served alongside this one.
 | `region`, `reset` | [Jigsaw](JIGSAW.md)'s floor |
 | `mines_board`, `mines_cell`, `budget`, `mines_plan` | [Mines](BOMB_PUZZLE.md#played-as-a-lobby)' wall: the host's scan, anyone's correction of a button, anyone's budget, the host's plan |
 | `link_board`, `link_plan`, `link_step` | [Link](LINK_PUZZLE.md)'s wall, host only: the scan (or a correction), who presses what, the pair being pressed now |
+| `spot_taken`, `spot_result` | [Spot](SPOT_PUZZLE.md#played-as-a-lobby)'s round, host only: how many photos are in, and the answer -- one box a photo -- or null for a new round |
 | `leave`, `ping {at}` | |
 
 | Server sends | Meaning |
@@ -251,6 +253,17 @@ Two choices carry most of the weight:
   one twice is harmless, and the number (`seq`) lets the server drop one that arrives late
   and lets the phone tell, from the `ack` the server echoes back, which of its changes the
   words on screen already include. That is what the spinner shows.
+
+**Spot's pictures are the one thing too big for a message,** so they go beside the socket,
+over plain HTTP on the same address: `PUT` and `GET` on `/v1/spot/{lobby}/{round}/{picture}`,
+with the seat in `X-Spell-Player` and its token in `X-Spell-Token`. Pictures 0 to 6 are each
+photo's crop round its difference and 7 is the round's background, all WebP (see
+[SPOT_PUZZLE.md](SPOT_PUZZLE.md#played-as-a-lobby) for why: 36 to 68 KB a round). The host
+names each round, so a picture can go up before or after the answer it belongs to; the
+lobby's `state` carries `spotPictures`, a bit for each of the answer's pictures the server
+has, and the other phones fetch whatever they see there and do not have, the crops first.
+Pictures go up one at a time in the order given, and one that cannot -- the link down, the
+server restarting -- is tried again for two minutes.
 
 ### Latency
 
@@ -323,7 +336,13 @@ lobbies' integrity, not secrets. Letters are not sensitive.
 - **Every message is validated** against a strict shape: letters A-Z only, at most 16;
   length 3 to 8; codes and tokens by pattern. Anything else is answered with an error, and
   twenty such answers close the connection. Frames over 1 KB are refused outright; no
-  real message is over 200 bytes.
+  real message is over 200 bytes but Spot's answer, which is at most 850.
+- **Spot's pictures are held to the same rules.** Only the seated host of a Spot lobby
+  puts one, by its seat's token, which is checked before the body is read; only someone
+  seated in the lobby fetches one. A picture is a JPEG or WebP of at most 400 KB, read no
+  further whatever its length claims; a lobby keeps its answer's round and the next, and the server
+  holds 64 MB of pictures across every lobby at most, after which it refuses more. They
+  live in memory only, like everything else, and go with the round or the lobby.
 - **Limits everywhere.** 20 messages a second per connection (bursts of 40); 50 lobbies;
   250 connections, 20 from any one address. The per-address limit is not lower because a
   carrier puts many phones behind one address. Behind the proxy, the address is the last
@@ -380,7 +399,8 @@ no capabilities. Its log should open with `280760 words from csw24.txt`.
 DuckDNS resolves any name under your subdomain, so `spellinator.<you>.duckdns.org` already
 points home. In the reverse proxy that serves your other apps, add a proxy host for it:
 
-- forward to `http://<NAS LAN address>:8422`;
+- forward to `http://<NAS LAN address>:8422`, every path -- Spot's pictures come over plain
+  HTTP beside the WebSocket, and nginx's default 1 MB request limit is more than they need;
 - **WebSocket support on.** In Nginx Proxy Manager it is the *Websockets Support* switch.
   In plain nginx it is `proxy_http_version 1.1` with the `Upgrade` and `Connection`
   headers passed through;
@@ -431,6 +451,7 @@ Environment variables on the container; the defaults are what the YAML relies on
 | `SPELL_MAX_LOBBIES` | `50` | |
 | `SPELL_MAX_CONNECTIONS` | `250` | |
 | `SPELL_MAX_CONNECTIONS_PER_ADDRESS` | `20` | |
+| `SPELL_MAX_PICTURE_MB` | `64` | Spot's pictures held across every lobby |
 
 ## Testing
 
@@ -442,7 +463,9 @@ Environment variables on the container; the defaults are what the YAML relies on
   against the real CSW24 list when it is present (skipped in CI, where it is not).
 - `ProtocolTest`: every message round-trips; junk and out-of-range values are refused.
 - `LobbyManagerTest`: seats, the grace period, resuming and taking over, the caps, against
-  a fake clock and no sockets.
+  a fake clock and no sockets. `SequenceTest`, `JigsawTest`, `MinesLobbyTest`, `LinkLobbyTest` and
+  `SpotLobbyTest` the same for each board's own messages -- Spot's pictures included, put
+  and fetched by seat and token as the HTTP routes do.
 - `EndToEndTest`: everything above, for real, through `FlakyProxy`, Jumble's session
   included; plus the server's defences tried from a raw socket.
 - `LiveServerTest`: the deployed server, when pointed at one.

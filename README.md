@@ -106,7 +106,9 @@ original picture: each pixel of it is in six photos out of seven, so the per-pix
 of the photos is the original, and what a photo has that the median does not is its
 difference. Most of the work is lining the photos up on the picture itself, trusting the
 screen's outline only roughly, because on the phone it can come back round the neon.
-A Reset button is always one tap away.
+A Reset button is always one tap away. It is played as a lobby on the Spellinator server:
+the host takes the photos, and the answer goes to every phone in the lobby, the boxes at
+once and the pictures after them; a phone can also play it alone when there is no server.
 See [docs/SPOT_PUZZLE.md](docs/SPOT_PUZZLE.md).
 
 Two more rooms, **Strategy** and **Gridlock**, are in the app without any camera at all.
@@ -192,9 +194,9 @@ its team plans have not been played there yet.
 
 - `./gradlew :core:test` — 310 tests, 310 passing, including a whole terminal wall read
   off a real frame and nine rounds of Spot
-- `./gradlew :app:testDebugUnitTest` — 62 tests, 62 passing (camera tuning, the
+- `./gradlew :app:testDebugUnitTest` — 66 tests, 66 passing (camera tuning, the
   auto-exposure loop and the preview geometry, all pure state machines and maths)
-- `./gradlew :spell:test :spell-client:test :spell-server:test` — 162 tests, 162 passing
+- `./gradlew :spell:test :spell-client:test :spell-server:test` — 178 tests, 178 passing
   (one more skips unless pointed at a deployed server), including the phone's connection
   code against the real lobby server through a proxy that drops and stalls connections
 - `./gradlew :app:assembleDebug` — succeeds, zero compiler warnings, ~10 MB debug APK

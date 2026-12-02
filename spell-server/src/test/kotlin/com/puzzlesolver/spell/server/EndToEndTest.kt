@@ -8,6 +8,9 @@ import com.puzzlesolver.spell.LinkTurn
 import com.puzzlesolver.spell.MinesBoard
 import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.SequenceBoard
+import com.puzzlesolver.spell.SpotBoard
+import com.puzzlesolver.spell.SpotPhoto
+import com.puzzlesolver.spell.SpotResult
 import com.puzzlesolver.spell.LetterMask
 import com.puzzlesolver.spell.Lexicon
 import com.puzzlesolver.spell.Protocol
@@ -26,15 +29,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Test
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -352,6 +358,129 @@ class EndToEndTest {
         for (p in listOf(a, b, c)) {
             p.await("a new round") { st -> st.room?.let { it.linkCurrent && it.linkBoard == null && it.linkPlan == null && it.linkStep == 0 } == true }
         }
+    }
+
+    /** A stand-in for a picture: anything that starts as a JPEG does. */
+    private fun jpeg(size: Int) = ByteArray(size) { (it * 7).toByte() }.apply {
+        this[0] = 0xFF.toByte(); this[1] = 0xD8.toByte(); this[2] = 0xFF.toByte()
+    }
+
+    @Test
+    fun `spot through the phones - the host's count, answer and pictures, and everyone else fetching them`() {
+        val s = server()
+        val a = session(s.port, game = Game.SPOT)
+        val b = session(s.port, game = Game.SPOT)
+        val id = a.hostLobby(GameMode.SPOT)
+        b.joinLobby(id)
+
+        b.setSpotTaken(3) // not the host: the phone does not even ask
+        a.setSpotTaken(3)
+        b.await("the count") { it.room?.spotTaken == 3 }
+
+        val result = SpotResult(
+            "20261201-120000",
+            listOf(SpotPhoto(listOf(0.1f, 0.2f, 0.3f, 0.4f)), SpotPhoto(note = SpotBoard.BLANK)),
+        )
+        a.setSpotResult(result)
+        assertEquals(result, b.await("the answer") { it.room?.spotResult != null }.room!!.spotResult)
+        val picture = jpeg(150_000)
+        a.putSpotPicture(result.round, 0, picture)
+        b.await("the picture's arrival") { it.room?.spotPictures == 1 }
+        assertContentEquals(picture, runBlocking { b.spotPicture(result.round, 0) })
+        assertNull(runBlocking { b.spotPicture(result.round, 1) }, "never sent")
+        // The background, as a WebP, after the photos' crops.
+        val background = "RIFF\u0000\u0000\u0000\u0000WEBPVP8 ".toByteArray(Charsets.US_ASCII) + ByteArray(20_000) { 3 }
+        a.putSpotPicture(result.round, SpotBoard.BACKGROUND, background)
+        b.await("the background") { it.room?.spotPictures == 1 or (1 shl SpotBoard.BACKGROUND) }
+        assertContentEquals(background, runBlocking { b.spotPicture(result.round, SpotBoard.BACKGROUND) })
+
+        a.setSpotResult(null)
+        for (p in listOf(a, b)) {
+            p.await("a new round") { st ->
+                st.room?.let { it.spotCurrent && it.spotResult == null && it.spotTaken == 0 && it.spotPictures == 0 } == true
+            }
+        }
+        assertNull(runBlocking { b.spotPicture(result.round, 0) }, "gone with its round")
+    }
+
+    @Test
+    fun `pictures are refused without a seat, too big, not a JPEG, or from a browser`() {
+        val s = server()
+        val a = session(s.port, game = Game.SPOT)
+        val id = a.hostLobby(GameMode.SPOT)
+        val joined = a.state.value.room!!
+        // The seat's real token is the session's alone; these ask without it.
+        val url = "http://127.0.0.1:${s.port}${Protocol.SPOT_PATH}/$id/r1/0"
+        fun put(body: ByteArray, headers: Map<String, String>): Int {
+            val request = Request.Builder().url(url).put(body.toRequestBody(null)).apply {
+                headers.forEach { (k, v) -> header(k, v) }
+            }.build()
+            return http.newCall(request).execute().use { it.code }
+        }
+        val noSeat = mapOf(Protocol.PLAYER_HEADER to "${joined.me}", Protocol.TOKEN_HEADER to "A".repeat(22))
+        assertEquals(403, put(jpeg(100), noSeat))
+        assertEquals(400, put(jpeg(100), emptyMap()))
+        assertEquals(400, put(jpeg(100), noSeat + ("Origin" to "https://example.org")))
+        val get = Request.Builder().url(url).header(Protocol.PLAYER_HEADER, "1").header(Protocol.TOKEN_HEADER, "A".repeat(22)).build()
+        assertEquals(403, http.newCall(get).execute().use { it.code })
+        // Through the session, which holds the token: too big and not a JPEG are never stored.
+        a.putSpotPicture("r1", 0, ByteArray(SpotBoard.MAX_PICTURE_BYTES + 1))
+        a.putSpotPicture("r1", 1, ByteArray(1_000) { 1 })
+        a.setSpotResult(SpotResult("r1", listOf(SpotPhoto(), SpotPhoto())))
+        Thread.sleep(500)
+        assertEquals(0, a.state.value.room?.spotPictures)
+    }
+
+    @Test
+    fun `pictures go up one at a time, in the order they were given`() {
+        val s = server()
+        val a = session(s.port, game = Game.SPOT)
+        val b = session(s.port, game = Game.SPOT)
+        val id = a.hostLobby(GameMode.SPOT)
+        b.joinLobby(id)
+        val result = SpotResult("r1", List(4) { SpotPhoto(listOf(0f, 0f, 1f, 1f)) })
+        a.setSpotResult(result)
+        b.await("the answer") { it.room?.spotResult == result }
+        val seen = mutableListOf<Int>()
+        val watching = Thread {
+            runBlocking {
+                withTimeoutOrNull(10_000) {
+                    b.state.first { st ->
+                        val mask = st.room?.spotPictures ?: 0
+                        if (seen.lastOrNull() != mask) seen += mask
+                        mask == 0b1111
+                    }
+                }
+            }
+        }.apply { start() }
+        // Biggest first, so that sent all at once the last would come in well before it.
+        for ((k, size) in listOf(300_000, 200_000, 100_000, 3_000).withIndex()) a.putSpotPicture("r1", k, jpeg(size))
+        watching.join()
+        assertEquals(0b1111, seen.last(), "all four came: $seen")
+        // Every mask on the way is the first n pictures: none came before one given ahead of it.
+        assertTrue(seen.all { it in listOf(0, 0b1, 0b11, 0b111, 0b1111) }, "in order: $seen")
+    }
+
+    @Test
+    fun `a picture sent while the server cannot be reached goes up once it can`() {
+        val s = server()
+        val proxy = proxy(s)
+        val a = session(proxy.port, game = Game.SPOT)
+        val b = session(s.port, game = Game.SPOT)
+        val id = a.hostLobby(GameMode.SPOT)
+        b.joinLobby(id)
+        val result = SpotResult("r1", listOf(SpotPhoto(listOf(0f, 0f, 1f, 1f))))
+        a.setSpotResult(result)
+        b.await("the answer") { it.room?.spotResult == result }
+
+        // As if the server were restarting: nothing gets through to it for a while.
+        proxy.target = ServerSocket(0).use { it.localPort }
+        proxy.sever()
+        a.putSpotPicture("r1", 0, jpeg(2_000))
+        Thread.sleep(1_500)
+        assertEquals(0, b.state.value.room?.spotPictures, "nothing through yet")
+        proxy.target = s.port
+        b.await("the picture, once it could go", timeoutMillis = 15_000) { it.room?.spotPictures == 1 }
     }
 
     @Test

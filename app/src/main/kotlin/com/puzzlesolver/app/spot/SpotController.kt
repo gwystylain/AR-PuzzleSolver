@@ -2,6 +2,7 @@ package com.puzzlesolver.app.spot
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -45,6 +46,9 @@ import java.util.Locale
  * [hold] keeps the camera's exposure where it is from the round's first photo until
  * Reset, so every photo of a round is taken at the same exposure. See
  * `ScanPipeline.spotExposureHeld` for what happened when it was not.
+ *
+ * [onKept], [onFound] and [onReset] tell a lobby what the round is doing -- see
+ * [SpotLobby] -- and are all called on the main thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpotController(
@@ -61,6 +65,17 @@ class SpotController(
         val differences: List<SpotFinder.Difference>,
         /** Why the photo was left out of the comparison, when it was. */
         val note: String? = null,
+        /** The picture is on its way from the lobby's host, so [image] is not there yet. */
+        val coming: Boolean = false,
+        /**
+         * From a lobby: the photo round its difference, laid over [image] -- which is then the
+         * round's background, the picture with no difference in it -- at [cropRect].
+         */
+        val crop: ImageBitmap? = null,
+        /** Where [crop] goes: left, top, right, bottom, each a fraction of the screen. */
+        val cropRect: List<Float>? = null,
+        /** The screen's width over its height, for laying the card out before [image] comes; 0 if not known. */
+        val aspect: Float = 0f,
     )
 
     data class State(
@@ -73,6 +88,8 @@ class SpotController(
         val message: String? = null,
         val results: List<Shown> = emptyList(),
         val status: String = "",
+        /** The round's name once compared: the folder it is kept in on the phone. */
+        val round: String? = null,
     ) {
         val target: Int get() = SpotFinder.PHOTOS
     }
@@ -86,6 +103,15 @@ class SpotController(
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
+
+    /** A photo was kept: how many of the round there are now. */
+    var onKept: (Int) -> Unit = {}
+
+    /** The round's photos are compared: the round's name, and what was found. */
+    var onFound: (String, SpotFinder.Result) -> Unit = { _, _ -> }
+
+    /** The round was thrown away. */
+    var onReset: () -> Unit = {}
 
     // Main thread only. The worker is handed copies.
     private val photos = ArrayList<RgbImage>()
@@ -124,7 +150,44 @@ class SpotController(
         }
     }
 
-    private suspend fun keep(frame: RgbImage, gen: Int) {
+    /**
+     * Debug: takes a round's photos from [files] -- `1.jpg` on, as a round is kept on the
+     * phone -- instead of the camera, one after another as if the shutter had been tapped
+     * for each. For trying a round, alone or as a lobby's host, with no screen to point at.
+     * Not saved as a round of its own.
+     */
+    fun replay(files: List<File>) {
+        reset()
+        val gen = generation
+        scope.launch {
+            for (file in files) {
+                if (gen != generation || _state.value.phase != Phase.TAKING) return@launch
+                val frame = withContext(worker) { decode(file) }
+                if (frame == null) {
+                    Log.w(TAG, "replay: could not read ${file.name}")
+                    continue
+                }
+                _state.update { it.copy(busy = true, message = null) }
+                // Not kept on the phone again: it is a copy of a round that already is.
+                keep(frame, gen, store = false)
+            }
+        }
+    }
+
+    private fun decode(file: File): RgbImage? {
+        val bitmap = BitmapFactory.decodeFile(file.path) ?: return null
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val image = RgbImage(bitmap.width, bitmap.height)
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            image.set(i % bitmap.width, i / bitmap.width, (p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF)
+        }
+        bitmap.recycle()
+        return image
+    }
+
+    private suspend fun keep(frame: RgbImage, gen: Int, store: Boolean = true) {
         val checked = withContext(worker) {
             val screen = locator.locate(frame.luma())
             val detail = screen?.let { finder.detail(frame, it) } ?: 0f
@@ -156,9 +219,10 @@ class SpotController(
         screens.add(screen)
         val number = photos.size
         if (number == 1) hold(true)
-        save(frame, number)
+        if (store) save(frame, number)
         Log.i(TAG, "photo $number of ${SpotFinder.PHOTOS} kept")
         _state.update { it.copy(busy = false, thumbnails = it.thumbnails + checked.thumbnail) }
+        onKept(number)
         if (number >= SpotFinder.PHOTOS) find(gen)
     }
 
@@ -175,6 +239,7 @@ class SpotController(
         val taken = photos.toList()
         val found = screens.toList()
         val dir = round
+        val name = dir?.name ?: STAMP.format(Date())
         scope.launch {
             val shown = withContext(worker) {
                 val result = finder.find(taken, found)
@@ -183,7 +248,8 @@ class SpotController(
                 result to result.photos.map { p -> Shown(p.screen?.let { bitmap(it) }, p.differences, p.note) }
             }
             if (gen != generation) return@launch
-            _state.update { it.copy(phase = Phase.DONE, results = shown.second, status = shown.first.status) }
+            _state.update { it.copy(phase = Phase.DONE, results = shown.second, status = shown.first.status, round = name) }
+            onFound(name, shown.first)
         }
     }
 
@@ -196,6 +262,7 @@ class SpotController(
         hold(false)
         _state.value = State()
         Log.i(TAG, "reset")
+        onReset()
     }
 
     fun release() {

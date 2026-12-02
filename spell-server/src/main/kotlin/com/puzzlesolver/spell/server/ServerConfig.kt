@@ -34,6 +34,11 @@ data class ServerConfig(
     val maxConnectionsPerAddress: Int = 20,
     /** Messages a connection may send per second, sustained; bursts of twice that are allowed. */
     val messagesPerSecond: Double = 20.0,
+    /**
+     * Spot pictures held, across every lobby. A round's seven are about a megabyte, so this
+     * is dozens of teams at once; past it a picture is refused rather than memory run out.
+     */
+    val maxPictureBytes: Long = 64L * 1024 * 1024,
 ) {
     companion object {
         fun fromEnvironment(env: Map<String, String> = System.getenv()): ServerConfig {
@@ -48,6 +53,7 @@ data class ServerConfig(
                 maxLobbies = int("SPELL_MAX_LOBBIES", d.maxLobbies),
                 maxConnections = int("SPELL_MAX_CONNECTIONS", d.maxConnections),
                 maxConnectionsPerAddress = int("SPELL_MAX_CONNECTIONS_PER_ADDRESS", d.maxConnectionsPerAddress),
+                maxPictureBytes = long("SPELL_MAX_PICTURE_MB", d.maxPictureBytes / (1024 * 1024)) * 1024 * 1024,
             )
         }
     }

@@ -56,6 +56,7 @@ import com.puzzlesolver.app.record.SessionStore
 import com.puzzlesolver.app.jigsaw.JigsawController
 import com.puzzlesolver.app.spell.SpellController
 import com.puzzlesolver.app.spot.SpotController
+import com.puzzlesolver.app.spot.SpotLobby
 import com.puzzlesolver.app.mines.MinesController
 import com.puzzlesolver.app.mines.MinesLobbyPlanner
 import com.puzzlesolver.app.link.LinkController
@@ -178,6 +179,15 @@ class MainActivity : ComponentActivity() {
      * round is thrown away.
      */
     private lateinit var spot: SpotController
+
+    /**
+     * Spot as a lobby: the host's round goes to everyone in it, and everyone else's phone
+     * fetches the answer's pictures.
+     */
+    private lateinit var spotLobby: SpotLobby
+
+    /** Spot played on this phone alone, without a lobby -- for when there is no server. */
+    private var spotAlone by mutableStateOf(false)
 
     /**
      * Mines: the wall scanned in one pan and solved on a board of the app's own. Kept
@@ -387,6 +397,22 @@ class MainActivity : ComponentActivity() {
             if (intent.getBooleanExtra("spotshot", false)) {
                 spot.takePhoto()
                 Log.i(TAG, "debug: spot photo")
+            }
+            // A round kept on the phone, put through as if taken now: the folder's name under
+            // files/spot/, e.g. --es spotround 20261124-191453.
+            intent.getStringExtra("spotround")?.let { name ->
+                val dir = java.io.File(getExternalFilesDir(null), "spot/$name")
+                val files = (1..SpotFinder.PHOTOS).map { java.io.File(dir, "$it.jpg") }.filter { it.isFile }
+                Log.i(TAG, "debug: spot round $name, ${files.size} photos")
+                spot.replay(files)
+            }
+            if (intent.getBooleanExtra("spothost", false)) {
+                spell.hostSpot()
+                Log.i(TAG, "debug: spot host")
+            }
+            if (intent.hasExtra("spotalone")) {
+                spotAlone = intent.getBooleanExtra("spotalone", false)
+                Log.i(TAG, "debug: spot alone = $spotAlone")
             }
             if (intent.getBooleanExtra("spotreset", false)) {
                 spot.reset()
@@ -613,6 +639,17 @@ class MainActivity : ComponentActivity() {
             take = { pipeline.takeSpotPhoto(it) },
             hold = { pipeline.spotExposureHeld = it },
         )
+        // Spot is played as a lobby: the host's round goes to it as it is taken.
+        spotLobby = SpotLobby(
+            setTaken = { spell.setSpotTaken(it) },
+            setResult = { spell.setSpotResult(it) },
+            putPicture = { round, photo, jpeg -> spell.putSpotPicture(round, photo, jpeg) },
+            fetchPicture = { round, photo -> spell.spotPicture(round, photo) },
+            hosting = { spell.spot.value.room?.isHost == true },
+        )
+        spot.onKept = spotLobby::kept
+        spot.onFound = spotLobby::found
+        spot.onReset = spotLobby::reset
         jigsaw = JigsawController(this)
         mines = MinesController(this) { pipeline.tuning() }
         pipeline.minesFrames = mines::onFrame
@@ -651,6 +688,8 @@ class MainActivity : ComponentActivity() {
                 val jigsawState by spell.jigsaw.collectAsState()
                 val jigsawPhotos by jigsaw.state.collectAsState()
                 val spotState by spot.state.collectAsState()
+                val spotRoom by spell.spot.collectAsState()
+                val spotPictures by spotLobby.pictures.collectAsState()
                 val minesState by mines.state.collectAsState()
                 val minesLobby by spell.mines.collectAsState()
                 val linkState by link.state.collectAsState()
@@ -685,6 +724,12 @@ class MainActivity : ComponentActivity() {
                     if (linkInPlay) spell.openLink() else spell.closeLink()
                 }
                 LaunchedEffect(linkLobby.room) { linkPlanner.onRoom(linkLobby.room) }
+                // And Spot: everyone but the host fetches the answer's pictures as they come.
+                val spotInPlay = uiState.isSpotMode && !showLanding && !cameraFree
+                LaunchedEffect(spotInPlay) {
+                    if (spotInPlay) spell.openSpot() else spell.closeSpot()
+                }
+                LaunchedEffect(spotRoom.room) { spotLobby.onRoom(spotRoom.room) }
                 // Back from the HUD or a guide goes to the landing page, which is the
                 // one place a room is picked: there is no menu to swipe in any more.
                 BackHandler(enabled = !showLanding) { showLanding = true }
@@ -843,8 +888,27 @@ class MainActivity : ComponentActivity() {
                                 SpotScreen(
                                     state = spotState,
                                     camera = uiState,
+                                    lobby = spotRoom,
+                                    pictures = spotPictures,
+                                    server = spellServer,
+                                    alone = spotAlone,
                                     onTakePhoto = { spot.takePhoto() },
                                     onReset = { spot.reset() },
+                                    onHost = {
+                                        spot.reset()
+                                        spell.hostSpot()
+                                    },
+                                    onJoin = {
+                                        spot.reset()
+                                        spell.joinSpot(it)
+                                    },
+                                    onLeave = {
+                                        spell.leaveSpot()
+                                        spot.reset()
+                                    },
+                                    onAlone = { spotAlone = it },
+                                    onDismissNotice = { spell.dismissSpotNotice(it) },
+                                    onSetServer = { spell.setServer(it) },
                                 )
                             }
                         } else if (uiState.isMinesMode) {
@@ -1167,6 +1231,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         spell.release()
         spot.release()
+        spotLobby.release()
         jigsaw.release()
         mines.release()
         minesPlanner.release()

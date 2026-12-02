@@ -10,6 +10,7 @@ import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
 import com.puzzlesolver.spell.LinkPlan
 import com.puzzlesolver.spell.MinesPlan
+import com.puzzlesolver.spell.SpotResult
 import com.puzzlesolver.spell.client.JumbleSession
 import com.puzzlesolver.spell.client.JumbleState
 import com.puzzlesolver.spell.client.ServerAddress
@@ -88,6 +89,14 @@ class SpellController(context: Context) {
     private val _link = MutableStateFlow(SpellState())
     val link: StateFlow<SpellState> = _link.asStateFlow()
 
+    /**
+     * Spot: the screen of pictures, played as a lobby -- the host takes the photos and
+     * compares them, everyone sees the answer. Its own session and seat, as Link has.
+     */
+    private val spotPrefs: SharedPreferences = app.getSharedPreferences("spot", Context.MODE_PRIVATE)
+    private val _spot = MutableStateFlow(SpellState())
+    val spot: StateFlow<SpellState> = _spot.asStateFlow()
+
     /** The server in use: the one set in the app, else the one built in, else none. */
     private val _server = MutableStateFlow(prefs.getString(KEY_SERVER, null) ?: builtIn())
     val server: StateFlow<String?> = _server.asStateFlow()
@@ -133,8 +142,13 @@ class SpellController(context: Context) {
     private var linkMirror: Job? = null
     private var linkOpen = false
 
+    private var spotSession: SpellSession? = null
+    private var spotMirror: Job? = null
+    private var spotOpen = false
+
     /** The network is watched while any of the rooms is open. */
-    private val anyOpen: Boolean get() = open || jumbleOpen || sequenceOpen || jigsawOpen || minesOpen || linkOpen
+    private val anyOpen: Boolean
+        get() = open || jumbleOpen || sequenceOpen || jigsawOpen || minesOpen || linkOpen || spotOpen
 
     fun open() {
         if (open) return
@@ -220,6 +234,20 @@ class SpellController(context: Context) {
         watchNetwork(anyOpen)
     }
 
+    fun openSpot() {
+        if (spotOpen) return
+        spotOpen = true
+        spotFor(_server.value)?.start()
+        watchNetwork(true)
+    }
+
+    fun closeSpot() {
+        if (!spotOpen) return
+        spotOpen = false
+        spotSession?.stop()
+        watchNetwork(anyOpen)
+    }
+
     fun release() {
         close()
         closeJumble()
@@ -227,12 +255,14 @@ class SpellController(context: Context) {
         closeJigsaw()
         closeMines()
         closeLink()
+        closeSpot()
         session?.close()
         jumbleSession?.close()
         sequenceSession?.close()
         jigsawSession?.close()
         minesSession?.close()
         linkSession?.close()
+        spotSession?.close()
         scope.cancel()
     }
 
@@ -293,6 +323,12 @@ class SpellController(context: Context) {
             _link.value = SpellState()
             val nextLink = linkFor(base)
             if (linkOpen) nextLink?.start()
+            spotSession?.close()
+            spotSession = null
+            spotMirror?.cancel()
+            _spot.value = SpellState()
+            val nextSpot = spotFor(base)
+            if (spotOpen) nextSpot?.start()
         }
         return null
     }
@@ -342,6 +378,15 @@ class SpellController(context: Context) {
     fun setLinkPlan(plan: LinkPlan?) = linkSession?.setLinkPlan(plan)
     fun setLinkStep(step: Int) = linkSession?.setLinkStep(step)
     fun dismissLinkNotice(id: Long) = linkSession?.dismissNotice(id)
+
+    fun hostSpot() = spotSession?.host(GameMode.SPOT)
+    fun joinSpot(lobby: String) = spotSession?.join(lobby)
+    fun leaveSpot() = spotSession?.leave()
+    fun setSpotTaken(taken: Int) = spotSession?.setSpotTaken(taken)
+    fun setSpotResult(result: SpotResult?) = spotSession?.setSpotResult(result)
+    fun putSpotPicture(round: String, photo: Int, jpeg: ByteArray) = spotSession?.putSpotPicture(round, photo, jpeg)
+    suspend fun spotPicture(round: String, photo: Int): ByteArray? = spotSession?.spotPicture(round, photo)
+    fun dismissSpotNotice(id: Long) = spotSession?.dismissNotice(id)
 
     fun typeJumble(letter: Char) = jumbleSession?.type(letter)
     fun backspaceJumble() = jumbleSession?.backspace()
@@ -423,6 +468,22 @@ class SpellController(context: Context) {
         return created
     }
 
+    private fun spotFor(base: String?): SpellSession? {
+        if (base == null) return null
+        spotSession?.let { if (it.server == base) return it }
+        val created = SpellSession(
+            base,
+            http,
+            PrefsStore(spotPrefs),
+            log = { Log.i(SPOT_TAG, it) },
+            game = Game.SPOT,
+        )
+        spotSession = created
+        spotMirror?.cancel()
+        spotMirror = scope.launch { created.state.collect { _spot.value = it } }
+        return created
+    }
+
     private fun jumbleFor(base: String?): JumbleSession? {
         if (base == null) return null
         jumbleSession?.let { if (it.server == base) return it }
@@ -453,6 +514,7 @@ class SpellController(context: Context) {
                 jigsawSession?.reconnectNow()
                 minesSession?.reconnectNow()
                 linkSession?.reconnectNow()
+                spotSession?.reconnectNow()
             }
         }
 
@@ -466,6 +528,7 @@ class SpellController(context: Context) {
             jigsawSession?.networkLost()
             minesSession?.networkLost()
             linkSession?.networkLost()
+            spotSession?.networkLost()
         }
     }
 
@@ -528,6 +591,7 @@ class SpellController(context: Context) {
         const val JIGSAW_TAG = "Jigsaw"
         const val MINES_TAG = "MinesLobby"
         const val LINK_TAG = "LinkLobby"
+        const val SPOT_TAG = "SpotLobby"
         const val KEY_SERVER = "server"
         const val KEY_VARIANT = "mode.variant"
         /** Before Tic-Tac-Toe, when One and Done was the only variant; read once and dropped. */

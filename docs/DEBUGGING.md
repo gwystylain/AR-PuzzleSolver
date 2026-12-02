@@ -265,7 +265,11 @@ jogging the aim, and capturing on a schedule alongside a scripted sequence of ex
 
 For Spot (`--es pin spot`), `--ez spotshot true` takes a photo and `--ez spotreset true`
 starts the round again. Every round is kept under `files/spot/` and replays at a desk;
-see [SPOT_PUZZLE.md](SPOT_PUZZLE.md#replaying-a-round).
+see [SPOT_PUZZLE.md](SPOT_PUZZLE.md#replaying-a-round). It also replays on the phone:
+`--es spotround 20261124-191453` puts that folder's photos through as if each had just
+been taken -- the whole round, compared on the phone and, as a lobby's host, sent to the
+lobby -- with no screen to point at, and keeps no new round. `--ez spothost true` hosts a
+Spot lobby, and `--ez spotalone true` (or `false`) plays without one.
 `--ez dump true` does *nothing* in Gems and is not a substitute -- there is no canvas to
 dump, and the live path returns before the dump is ever serviced.
 

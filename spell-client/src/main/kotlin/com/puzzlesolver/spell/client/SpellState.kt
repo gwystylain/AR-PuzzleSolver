@@ -106,6 +106,14 @@ data class Room(
     val linkStep: Int = 0,
     /** Link: the board on screen is the server's, with no board of this phone's still to go. */
     val linkCurrent: Boolean = true,
+    /** Spot: how many photos of the round the host has kept. */
+    val spotTaken: Int = 0,
+    /** Spot: the round's answer once the host has compared the photos; null until then. */
+    val spotResult: com.puzzlesolver.spell.SpotResult? = null,
+    /** Spot: which of [spotResult]'s pictures can be fetched, bit `n` for photo `n`. */
+    val spotPictures: Int = 0,
+    /** Spot: nothing of the host's count or answer is still to reach the server. */
+    val spotCurrent: Boolean = true,
 ) {
     /** Every letter anyone in the lobby has, as a [LetterMask]. */
     val everyone: Int get() = players.fold(LetterMask.of(letters)) { m, p -> m or LetterMask.of(p.letters) }

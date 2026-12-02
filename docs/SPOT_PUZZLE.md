@@ -6,11 +6,17 @@ recoloured. The team has to find what changed in each.
 
 The room shows seven. The app's part: **take seven photos, one per picture, and get all
 seven back with the difference in each boxed.** A Reset button, top right in every phase, throws the round
-away and starts again.
+away and starts again. It is played as a team: one phone takes the photos, and everyone
+in its lobby sees the answer on their own.
 
 ## Using it
 
-Pick **Spot** on the landing page. The camera comes up with a green outline round the
+Pick **Spot** on the landing page. The open Spot lobbies are listed. Whoever takes the
+photos taps **Host and take the photos**; everyone else joins that lobby (see
+[Played as a lobby](#played-as-a-lobby)). Without a server, **take them on this phone alone**
+plays exactly as below with no lobby.
+
+On the host's phone the camera comes up with a green outline round the
 screen whenever the app can see all of it; if the outline is missing, step back or
 re-aim until it appears. Tap the shutter once for each picture. Each photo is checked as
 it is taken. One without the whole screen in it is not kept, and nor is one of the plain
@@ -29,6 +35,51 @@ Tap one to see it at full width. Every picture the room shows has exactly one di
 so every photo gets exactly one box -- the strongest thing the comparison found. A weak
 one says "faint -- check it by eye" on its card. A photo left out of the comparison says
 why on its card: no picture on the screen, or it could not be lined up with the others.
+
+## Played as a lobby
+
+Spot is played as a lobby on the [Spellinator](SPELLINATOR.md) server, as Mines and Link are,
+listed apart from theirs (`browse spot`).
+
+- **The host takes the photos and compares them,** on their own phone, exactly as alone.
+  Only the host has the shutter and Reset; Reset starts a new round for everyone.
+- **Everyone else sees the round coming:** how many photos are in, the slots filling as the
+  host takes them, and "comparing" once all seven are.
+- **Then the answer,** the same cards the host sees. Each photo's box arrives with the
+  lobby's state, at once. Then, over HTTP, the part of each photo round its box, and last
+  the rest of the picture behind them all; a card's title says "on its way" until its part
+  is in, and "rest on its way" until the background is. Tap a card for the full width, as
+  on the host's phone.
+- **A host who leaves** passes the lobby to the lowest-numbered player, who sees the answer
+  that was left and has Reset for the next round.
+
+The answer in the lobby is a box a photo, to the thousandth of the screen, whether it is
+faint, why a photo was left out (`blank`, `unlined`, `lost`), where its picture goes, and
+the screen's shape; seven of those fit in a socket message, which the server holds to
+1 KB. The pictures go beside the socket, put by the host and fetched by everyone else; the
+lobby's state says which have arrived. See [the protocol](SPELLINATOR.md#the-protocol).
+Nothing is compared anywhere but on the host's phone, so a round in a lobby comes out
+exactly as one played alone.
+
+**What is sent is made for a bad connection.** In the room the link can be 50 KB/s. The
+seven photos themselves, straightened, as JPEGs, are 550 to 700 KB a round -- 11 to 14 s
+up from the host and as long again down to each phone, and sent all at once they all
+arrived at the end. But every photo is the same picture but for one thing. So:
+
+- **Each photo goes as the part round its difference only:** its box and three quarters
+  again on every side, at least 64 px, at full resolution, as WebP -- 1 to 12 KB.
+- **The picture goes once,** as the background every crop is laid over: the photos'
+  per-pixel median, which is the picture with none of the differences in it, 640 px on its
+  longer side, as a coarser WebP -- 17 to 28 KB. It only has to say where things are; the
+  crops carry the detail, and a card looks the same as the whole photo did.
+- **One at a time, the crops first,** over one connection: what a player is looking for is
+  on their phone in a fraction of a second, and the rest follows.
+
+On the five rounds of 2026-11-24 that is 36 to 68 KB a round instead of 550 to 1,600 (the
+last, photographed sideways, was the biggest): about a second each way at 50 KB/s instead
+of 11 to 32. Making it costs the host's phone a few tenths of a second; the JPEGs took
+20 ms each, and every 20 ms of encoding that saves a KB is a KB that does not take 20 ms
+on the link.
 
 Every round is kept on the phone under `files/spot/<date-time>/`: the photos as taken,
 `1.jpg` to `7.jpg`, and `found.txt` with what was found in each. See [Replaying a round](#replaying-a-round).
@@ -222,4 +273,6 @@ boxes drawn on. Any directory of photos in the order taken works the same, inclu
 photos from the phone's own camera app.
 
 From adb, `--ez spotshot true` takes a photo and `--ez spotreset true` resets the round,
-on the usual debug broadcast (see [DEBUGGING.md](DEBUGGING.md)).
+on the usual debug broadcast (see [DEBUGGING.md](DEBUGGING.md)), and `--es spotround <folder>`
+puts a round kept on the phone through again, as if taken now: alone, or as a lobby's host,
+when the answer and pictures go to the lobby as a real round's would.

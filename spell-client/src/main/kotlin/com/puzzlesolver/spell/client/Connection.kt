@@ -50,6 +50,13 @@ object ServerAddress {
     /** The WebSocket URL for a base address from [parse]. */
     fun endpoint(base: String): String = base.trimEnd('/') + Protocol.PATH
 
+    /** The same server over plain HTTP, for a base address from [parse]: no trailing slash. */
+    fun httpBase(base: String): String = when {
+        base.startsWith("wss://") -> "https://" + base.removePrefix("wss://")
+        base.startsWith("ws://") -> "http://" + base.removePrefix("ws://")
+        else -> base
+    }.trimEnd('/')
+
     /** What to show for a base address: just the host for the usual secure one. */
     fun describe(base: String): String = base.removePrefix("wss://")
 }

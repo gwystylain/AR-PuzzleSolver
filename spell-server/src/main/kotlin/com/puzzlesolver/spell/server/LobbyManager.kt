@@ -19,6 +19,8 @@ import com.puzzlesolver.spell.Protocol
 import com.puzzlesolver.spell.Rules
 import com.puzzlesolver.spell.SequenceBoard
 import com.puzzlesolver.spell.ServerMessage
+import com.puzzlesolver.spell.SpotBoard
+import com.puzzlesolver.spell.SpotResult
 import com.puzzlesolver.spell.TicTacToe
 import com.puzzlesolver.spell.Token
 import org.slf4j.LoggerFactory
@@ -44,7 +46,9 @@ interface Peer {
  * changing the same lobby at once cannot interleave. Sends inside the lock only queue.
  *
  * State lives only in memory. A restart closes every lobby; the phones notice, say so,
- * and go back to the list.
+ * and go back to the list. That includes a Spot lobby's pictures, which come over HTTP
+ * ([putPicture], [picture]) rather than the socket, and are held to
+ * [ServerConfig.maxPictureBytes] across every lobby.
  */
 class LobbyManager(
     private val lexicon: Lexicon,
@@ -117,6 +121,36 @@ class LobbyManager(
 
         /** Link: the turn being pressed now. */
         var linkStep = 0
+
+        /** Spot: how many photos of the round the host has kept. */
+        var spotTaken = 0
+
+        /** Spot: the round's answer; null until the host has compared the photos. */
+        var spotResult: SpotResult? = null
+
+        /**
+         * Spot: the pictures put for each round named -- each photo's crop, then the
+         * background. At most two rounds: the answer's, and one whose pictures are coming in
+         * ahead of its answer.
+         */
+        val pictures = LinkedHashMap<String, Array<ByteArray?>>()
+
+        val pictureBytes: Long get() = pictures.values.sumOf { set -> set.sumOf { it?.size?.toLong() ?: 0L } }
+
+        /** Bit `n` for each of the answer's pictures there is, the background's included. */
+        val pictureMask: Int
+            get() {
+                val set = spotResult?.let { pictures[it.round] } ?: return 0
+                var mask = 0
+                for (i in set.indices) if (set[i] != null) mask = mask or (1 shl i)
+                return mask
+            }
+
+        /** Lets go of every round's pictures but the answer's and [also]'s. */
+        fun keepPictures(also: String? = null) {
+            val answer = spotResult?.round
+            pictures.keys.retainAll { it == answer || it == also }
+        }
         val done: Boolean get() = mode == GameMode.ONE_AND_DONE && saved.size >= Rules.ONE_AND_DONE_WORDS
 
         /** Called whenever a seat is given up, so the lobby is never left without a host. */
@@ -260,10 +294,92 @@ class LobbyManager(
                         lobby.linkStep = message.step.coerceIn(0, turns)
                     }
                 }
+                is ClientMessage.SetSpotTaken -> if (boardHost(peer, "takes the photos", GameMode.SPOT)) {
+                    change(peer, message.seq) { lobby, _ -> lobby.spotTaken = message.taken }
+                }
+                is ClientMessage.SetSpotResult -> if (boardHost(peer, "compares the photos", GameMode.SPOT)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        val result = message.result
+                        lobby.spotResult = result
+                        if (result == null) {
+                            // A new round: nothing taken, and nothing of the last to fetch.
+                            lobby.spotTaken = 0
+                            lobby.pictures.clear()
+                            log.info("lobby {}: new round", lobby.id)
+                        } else {
+                            lobby.spotTaken = result.photos.size
+                            lobby.keepPictures()
+                            log.info("lobby {}: round {} compared", lobby.id, result.round)
+                        }
+                    }
+                }
                 is ClientMessage.Ping, is ClientMessage.Jumble -> Unit
             }
         }
     }
+
+    /** What became of a picture asked for or put; see [putPicture] and [picture]. */
+    enum class Access {
+        OK,
+
+        /** No such lobby, or not a Spot lobby: there is nothing there to put a picture in. */
+        NO_LOBBY,
+
+        /** The seat named is not in the lobby, or the token is not its. */
+        NOT_SEATED,
+
+        /** Seated, but only the host puts pictures. */
+        NOT_HOST,
+
+        /** The server holds as many pictures as it is allowed already. */
+        FULL,
+
+        /** Seated, but that picture has not come. */
+        NONE,
+    }
+
+    /**
+     * Spot: whether [player], holding [token], may put pictures in [lobbyId] -- asked before
+     * a picture is read off the network, so a stranger's upload is turned away unread.
+     */
+    fun mayPutPicture(lobbyId: String, player: Int, token: String): Access = synchronized(lock) {
+        val lobby = lobbies[lobbyId]?.takeIf { it.mode == GameMode.SPOT } ?: return Access.NO_LOBBY
+        val seated = lobby.players[player]
+        if (seated == null || !Token.matches(seated.token, token)) return Access.NOT_SEATED
+        if (player != lobby.host) return Access.NOT_HOST
+        return Access.OK
+    }
+
+    /**
+     * Spot: the host's picture [photo] of [round] -- a photo's crop, or the background.
+     * Replaces one put before; tells the lobby when it belongs to the answer on everyone's
+     * screen, so their phones fetch it.
+     */
+    fun putPicture(lobbyId: String, player: Int, token: String, round: String, photo: Int, image: ByteArray): Access =
+        synchronized(lock) {
+            mayPutPicture(lobbyId, player, token).let { if (it != Access.OK) return it }
+            val lobby = lobbies.getValue(lobbyId)
+            val replaced = lobby.pictures[round]?.get(photo)?.size ?: 0
+            val held = lobbies.values.sumOf { it.pictureBytes }
+            if (held - replaced + image.size > config.maxPictureBytes) {
+                log.warn("lobby {}: picture refused, {} bytes held", lobby.id, held)
+                return Access.FULL
+            }
+            lobby.pictures.getOrPut(round) { arrayOfNulls(SpotBoard.PICTURES) }[photo] = image
+            lobby.keepPictures(also = round)
+            if (round == lobby.spotResult?.round) broadcast(lobby)
+            return Access.OK
+        }
+
+    /** Spot: photo [photo] of [round] in [lobbyId], to anyone seated there. */
+    fun picture(lobbyId: String, player: Int, token: String, round: String, photo: Int): Pair<Access, ByteArray?> =
+        synchronized(lock) {
+            val lobby = lobbies[lobbyId]?.takeIf { it.mode == GameMode.SPOT } ?: return Access.NO_LOBBY to null
+            val seated = lobby.players[player]
+            if (seated == null || !Token.matches(seated.token, token)) return Access.NOT_SEATED to null
+            val image = lobby.pictures[round]?.getOrNull(photo) ?: return Access.NONE to null
+            return Access.OK to image
+        }
 
     /** The connection has gone, however it went. The seat is held for the grace period. */
     fun onClose(peer: Peer) = synchronized(lock) {
@@ -539,7 +655,7 @@ class LobbyManager(
         val each = lobby.players.values.map { LetterMask.of(it.letters) }.toIntArray()
         val everyone = each.fold(0) { m, p -> m or p }
         if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW || lobby.mode == GameMode.MINES ||
-            lobby.mode == GameMode.LINK
+            lobby.mode == GameMode.LINK || lobby.mode == GameMode.SPOT
         ) {
             // Numbers, a floor or a wall, not letters: there are no words to look for.
         } else if (lobby.mode == GameMode.ONE_AND_DONE) {
@@ -590,6 +706,9 @@ class LobbyManager(
                 linkRev = lobby.linkRev,
                 linkPlan = lobby.linkPlan,
                 linkStep = lobby.linkStep,
+                spotTaken = lobby.spotTaken,
+                spotResult = lobby.spotResult,
+                spotPictures = lobby.pictureMask,
             ),
         )
     }
