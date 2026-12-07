@@ -4,6 +4,7 @@ import com.puzzlesolver.spell.ClientMessage
 import com.puzzlesolver.spell.ErrorCode
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
+import com.puzzlesolver.spell.InsideOutBoard
 import com.puzzlesolver.spell.JigsawBoard
 import com.puzzlesolver.spell.LetterMask
 import com.puzzlesolver.spell.Lexicon
@@ -60,6 +61,8 @@ class LobbyManager(
         var letters = ""
         var lastSeq = 0L
         var peer: Peer? = null
+        /** Inside Out: the colour they play; null until they say. */
+        var colour: Char? = null
         /** When [peer] went away; meaningless while connected. */
         var droppedAt = 0L
         /** What everyone else was last told; lags a drop by [ServerConfig.offlineAfterMillis]. */
@@ -134,6 +137,12 @@ class LobbyManager(
          * ahead of its answer.
          */
         val pictures = LinkedHashMap<String, Array<ByteArray?>>()
+
+        /** Inside Out: how many play, so which colours are in play. */
+        var ioPlayers = InsideOutBoard.DEFAULT_PLAYERS
+
+        /** Inside Out: every display's bands, inner first; anyone seated sets any. */
+        val ioRings = Array(InsideOutBoard.DISPLAYS) { InsideOutBoard.EMPTY }
 
         val pictureBytes: Long get() = pictures.values.sumOf { set -> set.sumOf { it?.size?.toLong() ?: 0L } }
 
@@ -235,12 +244,13 @@ class LobbyManager(
                 is ClientMessage.SetCount -> if (boardHost(peer, "counts", GameMode.SEQUENCE)) {
                     change(peer, message.seq) { lobby, _ -> lobby.counted = message.at }
                 }
-                is ClientMessage.ResetBoard -> if (boardHost(peer, "resets", GameMode.SEQUENCE, GameMode.JIGSAW)) {
+                is ClientMessage.ResetBoard -> if (boardHost(peer, "resets", GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.INSIDE_OUT)) {
                     change(peer, message.seq) { lobby, _ ->
                         lobby.slots.fill(null)
                         lobby.counted = null
                         lobby.regions.fill(null)
                         lobby.regionBy.fill(null)
+                        lobby.ioRings.fill(InsideOutBoard.EMPTY)
                         log.info("lobby {}: board reset", lobby.id)
                     }
                 }
@@ -313,6 +323,17 @@ class LobbyManager(
                         }
                     }
                 }
+                is ClientMessage.SetInsideOutPlayers -> if (boardHost(peer, "says how many play", GameMode.INSIDE_OUT)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        lobby.ioPlayers = message.players
+                        // A colour taken out of play takes its bands and its player with it.
+                        val pool = InsideOutBoard.pool(message.players)
+                        for (d in lobby.ioRings.indices) lobby.ioRings[d] = InsideOutBoard.within(lobby.ioRings[d], pool)
+                        for (player in lobby.players.values) if (player.colour?.let { it !in pool } == true) player.colour = null
+                    }
+                }
+                is ClientMessage.SetRings -> setRings(peer, message)
+                is ClientMessage.SetColour -> setColour(peer, message)
                 is ClientMessage.Ping, is ClientMessage.Jumble -> Unit
             }
         }
@@ -584,6 +605,28 @@ class LobbyManager(
     }
 
     /**
+     * Inside Out: anyone seated sets any display's bands. A band in a colour not in play -- the
+     * host has just taken it out, and this phone had not heard -- goes in unset.
+     */
+    private fun setRings(peer: Peer, message: ClientMessage.SetRings) {
+        val seat = seats[peer] ?: return error(peer, ErrorCode.NOT_IN_LOBBY, "join a lobby first")
+        if (seat.lobby.mode != GameMode.INSIDE_OUT) return error(peer, ErrorCode.BAD_REQUEST, "this lobby has no displays")
+        change(peer, message.seq) { lobby, _ ->
+            lobby.ioRings[message.display] = InsideOutBoard.within(message.rings, InsideOutBoard.pool(lobby.ioPlayers))
+        }
+    }
+
+    /** Inside Out: a player says which colour is theirs, one in play, or none. */
+    private fun setColour(peer: Peer, message: ClientMessage.SetColour) {
+        val seat = seats[peer] ?: return error(peer, ErrorCode.NOT_IN_LOBBY, "join a lobby first")
+        if (seat.lobby.mode != GameMode.INSIDE_OUT) return error(peer, ErrorCode.BAD_REQUEST, "this lobby has no colours")
+        change(peer, message.seq) { lobby, player ->
+            val colour = message.colour?.get(0)
+            if (colour == null || colour in InsideOutBoard.pool(lobby.ioPlayers)) player.colour = colour
+        }
+    }
+
+    /**
      * Whether [peer] hosts a lobby playing one of [modes], so may do what only its host [does];
      * says why not when not.
      */
@@ -655,7 +698,7 @@ class LobbyManager(
         val each = lobby.players.values.map { LetterMask.of(it.letters) }.toIntArray()
         val everyone = each.fold(0) { m, p -> m or p }
         if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW || lobby.mode == GameMode.MINES ||
-            lobby.mode == GameMode.LINK || lobby.mode == GameMode.SPOT
+            lobby.mode == GameMode.LINK || lobby.mode == GameMode.SPOT || lobby.mode == GameMode.INSIDE_OUT
         ) {
             // Numbers, a floor or a wall, not letters: there are no words to look for.
         } else if (lobby.mode == GameMode.ONE_AND_DONE) {
@@ -680,7 +723,9 @@ class LobbyManager(
                 lobby = lobby.id,
                 rev = lobby.rev,
                 length = lobby.length,
-                players = lobby.players.values.map { PlayerState(it.slot, it.letters, it.shownOnline, it.lastSeq) },
+                players = lobby.players.values.map {
+                    PlayerState(it.slot, it.letters, it.shownOnline, it.lastSeq, it.colour?.toString())
+                },
                 // The held word first even in the list, so a phone that predates [word] and
                 // shows the list's first shows the same word as everyone else.
                 words = if (held == null) {
@@ -709,6 +754,8 @@ class LobbyManager(
                 spotTaken = lobby.spotTaken,
                 spotResult = lobby.spotResult,
                 spotPictures = lobby.pictureMask,
+                ioPlayers = if (lobby.mode == GameMode.INSIDE_OUT) lobby.ioPlayers else 0,
+                ioRings = if (lobby.mode == GameMode.INSIDE_OUT) lobby.ioRings.toList() else emptyList(),
             ),
         )
     }

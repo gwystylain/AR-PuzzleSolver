@@ -39,6 +39,12 @@ class ProtocolTest {
             ClientMessage.SetRegion(14, JigsawBoard.BOX, "WW./.WB"),
             ClientMessage.SetRegion(15, JigsawBoard.RIGHT, ""),
             ClientMessage.SetRegion(16, JigsawBoard.LEFT, null),
+            ClientMessage.Browse(Game.INSIDE_OUT),
+            ClientMessage.Host(GameMode.INSIDE_OUT),
+            ClientMessage.SetInsideOutPlayers(17, 4),
+            ClientMessage.SetRings(18, 7, "BG-.N"),
+            ClientMessage.SetColour(19, "O"),
+            ClientMessage.SetColour(20, null),
         )
         for (m in messages) assertEquals(m, Protocol.decodeClient(Protocol.encode(m)))
     }
@@ -129,7 +135,8 @@ class ProtocolTest {
         assertEquals(Game.MINES, GameMode.MINES.game)
         assertEquals(Game.LINK, GameMode.LINK.game)
         assertEquals(Game.SPOT, GameMode.SPOT.game)
-        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK, GameMode.SPOT)
+        assertEquals(Game.INSIDE_OUT, GameMode.INSIDE_OUT.game)
+        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK, GameMode.SPOT, GameMode.INSIDE_OUT)
         assertTrue(GameMode.entries.filter { it !in boards }.all { it.game == Game.SPELLINATOR })
     }
 
@@ -305,6 +312,36 @@ class ProtocolTest {
         assertNotNull(ClientMessage.SetLinkStep(1, -1).problem())
         val message = ClientMessage.SetLinkPlan(2, plan)
         assertEquals(message, Protocol.decodeClient(Protocol.encode(message)))
+    }
+
+    @Test
+    fun `inside out messages name a real display, five bands of the room's colours, and two to five players`() {
+        for (n in InsideOutBoard.PLAYERS) assertNull(ClientMessage.SetInsideOutPlayers(1, n).problem())
+        assertNotNull(ClientMessage.SetInsideOutPlayers(1, 1).problem(), "two at least")
+        assertNotNull(ClientMessage.SetInsideOutPlayers(1, 6).problem(), "five at most")
+        assertNull(ClientMessage.SetRings(1, 0, "BGOPN").problem())
+        assertNull(ClientMessage.SetRings(1, InsideOutBoard.DISPLAYS - 1, "..-B.").problem())
+        assertNotNull(ClientMessage.SetRings(1, InsideOutBoard.DISPLAYS, "BBBBB").problem(), "eight displays")
+        assertNotNull(ClientMessage.SetRings(1, 0, "BBBB").problem(), "five bands")
+        assertNotNull(ClientMessage.SetRings(1, 0, "BBBBR").problem(), "no red in the room")
+        assertNull(ClientMessage.SetColour(1, "N").problem())
+        assertNotNull(ClientMessage.SetColour(1, "BG").problem())
+        assertNotNull(ClientMessage.SetColour(1, ".").problem())
+        assertEquals("BG", InsideOutBoard.pool(2))
+        assertEquals("BGOPN", InsideOutBoard.pool(5))
+        assertEquals("BG..B", InsideOutBoard.within("BGOPB", "BG"))
+        assertTrue(InsideOutBoard.complete(List(InsideOutBoard.DISPLAYS) { "BG-GB" }))
+        // Bands left unset are ones the round does not use; a display is in once any band is set.
+        assertTrue(InsideOutBoard.complete(List(InsideOutBoard.DISPLAYS) { if (it == 3) "BG..." else "BBBBB" }))
+        assertTrue(InsideOutBoard.complete(List(InsideOutBoard.DISPLAYS) { if (it == 3) "-...." else "BBBBB" }))
+        assertTrue(!InsideOutBoard.complete(List(InsideOutBoard.DISPLAYS) { if (it == 3) InsideOutBoard.EMPTY else "BBBBB" }))
+        assertTrue(!InsideOutBoard.isSet(InsideOutBoard.EMPTY))
+        // A state from a server that predates colours reads as nobody having said.
+        val old = Protocol.decodeServer(
+            "{\"t\":\"state\",\"lobby\":\"KQZT\",\"rev\":1,\"length\":5,\"players\":[{\"id\":1,\"letters\":\"\",\"online\":true,\"ack\":0}],\"words\":[],\"total\":0}",
+        ) as ServerMessage.State
+        assertNull(old.players[0].colour)
+        assertEquals(0, old.ioPlayers)
     }
 
     @Test

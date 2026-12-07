@@ -114,11 +114,22 @@ data class Room(
     val spotPictures: Int = 0,
     /** Spot: nothing of the host's count or answer is still to reach the server. */
     val spotCurrent: Boolean = true,
+    /** Inside Out: how many play this round, as set here or as the server has it; 0 in any other lobby. */
+    val ioPlayers: Int = 0,
+    /**
+     * Inside Out: every display's bands, inner first, as [com.puzzlesolver.spell.InsideOutBoard]
+     * spells them, with this phone's changes shown before the server has them. Empty in any
+     * other lobby.
+     */
+    val ioRings: List<String> = emptyList(),
 ) {
     /** Every letter anyone in the lobby has, as a [LetterMask]. */
     val everyone: Int get() = players.fold(LetterMask.of(letters)) { m, p -> m or LetterMask.of(p.letters) }
 
     val isHost: Boolean get() = me != null && me == host
+
+    /** Inside Out: the colour this phone plays, as said here or as the server has it; null until said. */
+    val colour: Char? get() = players.firstOrNull { it.id == me }?.colour?.firstOrNull()
 
     /** One and Done 2.0: the letters the saved words have used up, as a [LetterMask]. */
     val used: Int get() = OneAndDone.used(saved)

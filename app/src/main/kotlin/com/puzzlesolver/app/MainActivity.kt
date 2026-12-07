@@ -64,6 +64,7 @@ import com.puzzlesolver.app.link.LinkLobbyPlanner
 import com.puzzlesolver.app.ui.LandingScreen
 import com.puzzlesolver.app.ui.LinkScreen
 import com.puzzlesolver.app.ui.PuzzleSolverTheme
+import com.puzzlesolver.app.ui.InsideOutScreen
 import com.puzzlesolver.app.ui.ScanScreen
 import com.puzzlesolver.app.ui.JigsawScreen
 import com.puzzlesolver.app.ui.JumbleScreen
@@ -159,6 +160,12 @@ class MainActivity : ComponentActivity() {
     private var sequenceOpen by mutableStateOf(false)
 
     /**
+     * Whether Inside Out is on screen: the room's displays filled in by hand on a map, on
+     * Spellinator's server and [SpellController] like Sequence, with the camera off.
+     */
+    private var insideOutOpen by mutableStateOf(false)
+
+    /**
      * Whether Simon Says is on screen, and its log of presses. No camera, no server; the
      * log is kept across a stray Back and only Clear wipes it.
      */
@@ -205,9 +212,10 @@ class MainActivity : ComponentActivity() {
     /** Link: on the host's phone, works out who in the lobby presses what. */
     private lateinit var linkPlanner: LinkLobbyPlanner
 
-    /** A guide, Spellinator, Jumble, Sequence, Jigsaw or Simon Says is up, so the camera is off. */
+    /** A guide, Spellinator, Jumble, Sequence, Jigsaw, Simon Says or Inside Out is up, so the camera is off. */
     private val cameraFree: Boolean
-        get() = guideRoom != null || spellOpen || jumbleOpen || sequenceOpen || jigsawOpen || simonOpen
+        get() = guideRoom != null || spellOpen || jumbleOpen || sequenceOpen || jigsawOpen || simonOpen ||
+            insideOutOpen
 
     /**
      * Whether the landing page is up. True at launch, cleared by any mode choice --
@@ -685,6 +693,7 @@ class MainActivity : ComponentActivity() {
                 val spellVariant by spell.variant.collectAsState()
                 val jumbleState by spell.jumble.collectAsState()
                 val sequenceState by spell.sequence.collectAsState()
+                val insideOutState by spell.insideOut.collectAsState()
                 val jigsawState by spell.jigsaw.collectAsState()
                 val jigsawPhotos by jigsaw.state.collectAsState()
                 val spotState by spot.state.collectAsState()
@@ -836,6 +845,22 @@ class MainActivity : ComponentActivity() {
                                     onSetServer = { spell.setServer(it) },
                                 )
                             }
+                        } else if (insideOutOpen) {
+                            {
+                                InsideOutScreen(
+                                    state = insideOutState,
+                                    server = spellServer,
+                                    onHost = { spell.hostInsideOut() },
+                                    onJoin = { spell.joinInsideOut(it) },
+                                    onLeave = { spell.leaveInsideOut() },
+                                    onSetPlayers = { spell.setInsideOutPlayers(it) },
+                                    onSetRings = { display, rings -> spell.setInsideOutRings(display, rings) },
+                                    onSetColour = { spell.setInsideOutColour(it) },
+                                    onReset = { spell.resetInsideOut() },
+                                    onDismissNotice = { spell.dismissInsideOutNotice(it) },
+                                    onSetServer = { spell.setServer(it) },
+                                )
+                            }
                         } else if (jigsawOpen) {
                             {
                                 JigsawScreen(
@@ -977,6 +1002,7 @@ class MainActivity : ComponentActivity() {
                         onSelectSequence = { enterSequence() },
                         onSelectJigsaw = { enterJigsaw() },
                         onSelectSimon = { enterSimon() },
+                        onSelectInsideOut = { enterInsideOut() },
                         onSelectSpot = { selectPuzzleMode(SpotFinder.ID) },
                         onSelectLink = { selectPuzzleMode(LinkScanner.ID) },
                         debug = showDebugPanel,
@@ -1097,6 +1123,7 @@ class MainActivity : ComponentActivity() {
         closeJigsaw()
         simonOpen = false
         guideRoom = room
+        closeInsideOut()
         if (wasScanning) pauseScanning()
         loadStrategyGuides()
     }
@@ -1111,6 +1138,7 @@ class MainActivity : ComponentActivity() {
         closeJigsaw()
         simonOpen = false
         spellOpen = true
+        closeInsideOut()
         if (wasScanning) pauseScanning()
         spell.open()
     }
@@ -1131,6 +1159,7 @@ class MainActivity : ComponentActivity() {
         closeJigsaw()
         simonOpen = false
         jumbleOpen = true
+        closeInsideOut()
         if (wasScanning) pauseScanning()
         spell.openJumble()
     }
@@ -1151,6 +1180,7 @@ class MainActivity : ComponentActivity() {
         closeJigsaw()
         simonOpen = false
         sequenceOpen = true
+        closeInsideOut()
         if (wasScanning) pauseScanning()
         spell.openSequence()
     }
@@ -1171,6 +1201,7 @@ class MainActivity : ComponentActivity() {
         closeSequence()
         simonOpen = false
         jigsawOpen = true
+        closeInsideOut()
         if (wasScanning) pauseScanning()
         spell.openJigsaw()
     }
@@ -1179,6 +1210,27 @@ class MainActivity : ComponentActivity() {
         if (!jigsawOpen) return
         jigsawOpen = false
         spell.closeJigsaw()
+    }
+
+    private fun enterInsideOut() {
+        Log.i(TAG, "mode selected: inside out")
+        showLanding = false
+        val wasScanning = !cameraFree
+        guideRoom = null
+        closeSpell()
+        closeJumble()
+        closeSequence()
+        closeJigsaw()
+        simonOpen = false
+        insideOutOpen = true
+        if (wasScanning) pauseScanning()
+        spell.openInsideOut()
+    }
+
+    private fun closeInsideOut() {
+        if (!insideOutOpen) return
+        insideOutOpen = false
+        spell.closeInsideOut()
     }
 
     private fun enterSimon() {
@@ -1191,10 +1243,11 @@ class MainActivity : ComponentActivity() {
         closeSequence()
         closeJigsaw()
         simonOpen = true
+        closeInsideOut()
         if (wasScanning) pauseScanning()
     }
 
-    /** Back to a camera mode from a guide, Spellinator, Jumble, Sequence, Jigsaw or Simon Says. */
+    /** Back to a camera mode from a guide, Spellinator, Jumble, Sequence, Jigsaw, Simon Says or Inside Out. */
     private fun leaveCameraFree() {
         if (!cameraFree) return
         guideRoom = null
@@ -1202,6 +1255,7 @@ class MainActivity : ComponentActivity() {
         closeJumble()
         closeSequence()
         closeJigsaw()
+        closeInsideOut()
         simonOpen = false
         resumeScanning()
     }

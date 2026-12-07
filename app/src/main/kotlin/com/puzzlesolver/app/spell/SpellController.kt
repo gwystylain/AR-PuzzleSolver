@@ -97,6 +97,14 @@ class SpellController(context: Context) {
     private val _spot = MutableStateFlow(SpellState())
     val spot: StateFlow<SpellState> = _spot.asStateFlow()
 
+    /**
+     * Inside Out: the room's displays and their rings, played as a lobby -- anyone fills in
+     * the rings, every phone plans who hits what. Its own session and seat, as Spot has.
+     */
+    private val insideOutPrefs: SharedPreferences = app.getSharedPreferences("insideout", Context.MODE_PRIVATE)
+    private val _insideOut = MutableStateFlow(SpellState())
+    val insideOut: StateFlow<SpellState> = _insideOut.asStateFlow()
+
     /** The server in use: the one set in the app, else the one built in, else none. */
     private val _server = MutableStateFlow(prefs.getString(KEY_SERVER, null) ?: builtIn())
     val server: StateFlow<String?> = _server.asStateFlow()
@@ -146,9 +154,14 @@ class SpellController(context: Context) {
     private var spotMirror: Job? = null
     private var spotOpen = false
 
+    private var insideOutSession: SpellSession? = null
+    private var insideOutMirror: Job? = null
+    private var insideOutOpen = false
+
     /** The network is watched while any of the rooms is open. */
     private val anyOpen: Boolean
-        get() = open || jumbleOpen || sequenceOpen || jigsawOpen || minesOpen || linkOpen || spotOpen
+        get() = open || jumbleOpen || sequenceOpen || jigsawOpen || minesOpen || linkOpen || spotOpen ||
+            insideOutOpen
 
     fun open() {
         if (open) return
@@ -248,6 +261,20 @@ class SpellController(context: Context) {
         watchNetwork(anyOpen)
     }
 
+    fun openInsideOut() {
+        if (insideOutOpen) return
+        insideOutOpen = true
+        insideOutFor(_server.value)?.start()
+        watchNetwork(true)
+    }
+
+    fun closeInsideOut() {
+        if (!insideOutOpen) return
+        insideOutOpen = false
+        insideOutSession?.stop()
+        watchNetwork(anyOpen)
+    }
+
     fun release() {
         close()
         closeJumble()
@@ -256,6 +283,7 @@ class SpellController(context: Context) {
         closeMines()
         closeLink()
         closeSpot()
+        closeInsideOut()
         session?.close()
         jumbleSession?.close()
         sequenceSession?.close()
@@ -263,6 +291,7 @@ class SpellController(context: Context) {
         minesSession?.close()
         linkSession?.close()
         spotSession?.close()
+        insideOutSession?.close()
         scope.cancel()
     }
 
@@ -329,6 +358,12 @@ class SpellController(context: Context) {
             _spot.value = SpellState()
             val nextSpot = spotFor(base)
             if (spotOpen) nextSpot?.start()
+            insideOutSession?.close()
+            insideOutSession = null
+            insideOutMirror?.cancel()
+            _insideOut.value = SpellState()
+            val nextInsideOut = insideOutFor(base)
+            if (insideOutOpen) nextInsideOut?.start()
         }
         return null
     }
@@ -387,6 +422,15 @@ class SpellController(context: Context) {
     fun putSpotPicture(round: String, photo: Int, jpeg: ByteArray) = spotSession?.putSpotPicture(round, photo, jpeg)
     suspend fun spotPicture(round: String, photo: Int): ByteArray? = spotSession?.spotPicture(round, photo)
     fun dismissSpotNotice(id: Long) = spotSession?.dismissNotice(id)
+
+    fun hostInsideOut() = insideOutSession?.host(GameMode.INSIDE_OUT)
+    fun joinInsideOut(lobby: String) = insideOutSession?.join(lobby)
+    fun leaveInsideOut() = insideOutSession?.leave()
+    fun setInsideOutPlayers(players: Int) = insideOutSession?.setInsideOutPlayers(players)
+    fun setInsideOutRings(display: Int, rings: String) = insideOutSession?.setRings(display, rings)
+    fun setInsideOutColour(colour: Char?) = insideOutSession?.setColour(colour)
+    fun resetInsideOut() = insideOutSession?.resetBoard()
+    fun dismissInsideOutNotice(id: Long) = insideOutSession?.dismissNotice(id)
 
     fun typeJumble(letter: Char) = jumbleSession?.type(letter)
     fun backspaceJumble() = jumbleSession?.backspace()
@@ -484,6 +528,22 @@ class SpellController(context: Context) {
         return created
     }
 
+    private fun insideOutFor(base: String?): SpellSession? {
+        if (base == null) return null
+        insideOutSession?.let { if (it.server == base) return it }
+        val created = SpellSession(
+            base,
+            http,
+            PrefsStore(insideOutPrefs),
+            log = { Log.i(INSIDE_OUT_TAG, it) },
+            game = Game.INSIDE_OUT,
+        )
+        insideOutSession = created
+        insideOutMirror?.cancel()
+        insideOutMirror = scope.launch { created.state.collect { _insideOut.value = it } }
+        return created
+    }
+
     private fun jumbleFor(base: String?): JumbleSession? {
         if (base == null) return null
         jumbleSession?.let { if (it.server == base) return it }
@@ -515,6 +575,7 @@ class SpellController(context: Context) {
                 minesSession?.reconnectNow()
                 linkSession?.reconnectNow()
                 spotSession?.reconnectNow()
+                insideOutSession?.reconnectNow()
             }
         }
 
@@ -529,6 +590,7 @@ class SpellController(context: Context) {
             minesSession?.networkLost()
             linkSession?.networkLost()
             spotSession?.networkLost()
+            insideOutSession?.networkLost()
         }
     }
 
@@ -592,6 +654,7 @@ class SpellController(context: Context) {
         const val MINES_TAG = "MinesLobby"
         const val LINK_TAG = "LinkLobby"
         const val SPOT_TAG = "SpotLobby"
+        const val INSIDE_OUT_TAG = "InsideOutLobby"
         const val KEY_SERVER = "server"
         const val KEY_VARIANT = "mode.variant"
         /** Before Tic-Tac-Toe, when One and Done was the only variant; read once and dropped. */

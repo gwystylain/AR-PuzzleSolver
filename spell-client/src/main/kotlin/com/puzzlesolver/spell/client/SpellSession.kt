@@ -4,6 +4,7 @@ import com.puzzlesolver.spell.ClientMessage
 import com.puzzlesolver.spell.ErrorCode
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
+import com.puzzlesolver.spell.InsideOutBoard
 import com.puzzlesolver.spell.JigsawBoard
 import com.puzzlesolver.spell.LobbyCode
 import com.puzzlesolver.spell.LobbySummary
@@ -506,7 +507,52 @@ class SpellSession(
         }
     }
 
-    /** Host only: Sequence, wipe every number and the count; Jigsaw, every region. */
+    /**
+     * Inside Out, host only: [players] play, so the first that many colours are in play. Shown
+     * here at once; kept and sent again until the server has it.
+     */
+    fun setInsideOutPlayers(players: Int) = post {
+        if (!hostsRoom() || players !in InsideOutBoard.PLAYERS) return@post
+        val change = PendingIoPlayers(++seq, players)
+        pendingIoPlayers = change
+        if (seated) {
+            send(ClientMessage.SetInsideOutPlayers(change.seq, players))
+            changeSentAt = now()
+        }
+        persist()
+        publish()
+    }
+
+    /**
+     * Inside Out: display [display]'s bands are now [rings], inner first. Anyone sets any
+     * display; shown here at once and sent at once, kept and sent again until the server has it.
+     */
+    fun setRings(display: Int, rings: String) = post {
+        if (!inRoom() || display !in 0 until InsideOutBoard.DISPLAYS || !InsideOutBoard.isValidRings(rings)) return@post
+        val change = PendingRings(++seq, rings)
+        pendingRings[display] = change
+        if (seated) {
+            send(ClientMessage.SetRings(change.seq, display, rings))
+            changeSentAt = now()
+        }
+        persist()
+        publish()
+    }
+
+    /** Inside Out: the colour this player plays, or none. Shown here at once, like the rings. */
+    fun setColour(colour: Char?) = post {
+        if (!inRoom() || (colour != null && colour !in InsideOutBoard.COLOURS)) return@post
+        val change = PendingColour(++seq, colour)
+        pendingColour = change
+        if (seated) {
+            send(ClientMessage.SetColour(change.seq, colour?.toString()))
+            changeSentAt = now()
+        }
+        persist()
+        publish()
+    }
+
+    /** Host only: Sequence, wipe every number and the count; Jigsaw, every region; Inside Out, every display. */
     fun resetBoard() = post {
         if (!hostsReset()) return@post
         val s = ++seq
@@ -514,6 +560,7 @@ class SpellSession(
         // Changes made before the reset are wiped by it; there is nothing left to resend.
         pendingSlots.clear()
         pendingRegions.clear()
+        pendingRings.clear()
         pendingCount = null
         if (seated) {
             send(ClientMessage.ResetBoard(s))
@@ -550,6 +597,14 @@ class SpellSession(
     private data class PendingLinkStep(val seq: Long, val step: Int)
     private data class PendingSpotTaken(val seq: Long, val taken: Int)
     private data class PendingSpotResult(val seq: Long, val result: SpotResult?)
+    private data class PendingIoPlayers(val seq: Long, val players: Int)
+    private data class PendingRings(val seq: Long, val rings: String)
+    private data class PendingColour(val seq: Long, val colour: Char?)
+
+    /** Inside Out: changes made here that the server has not yet acknowledged; the rings by display. */
+    private var pendingIoPlayers: PendingIoPlayers? = null
+    private val pendingRings = HashMap<Int, PendingRings>()
+    private var pendingColour: PendingColour? = null
 
     /** Link: the host's changes that the server has not yet acknowledged. */
     private var pendingLinkBoard: PendingLinkBoard? = null
@@ -761,6 +816,11 @@ class SpellSession(
             pendingLinkStep?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkStep(it.seq, it.step)) }
             pendingSpotTaken?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetSpotTaken(it.seq, it.taken)) }
             pendingSpotResult?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetSpotResult(it.seq, it.result)) }
+            pendingIoPlayers?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetInsideOutPlayers(it.seq, it.players)) }
+            for ((display, change) in pendingRings) {
+                if (change.seq > ack) add(change.seq to ClientMessage.SetRings(change.seq, display, change.rings))
+            }
+            pendingColour?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetColour(it.seq, it.colour?.toString())) }
         }
         for ((_, m) in unsent.sortedBy { it.first }) send(m)
         if (unsent.isNotEmpty()) changeSentAt = now()
@@ -778,6 +838,7 @@ class SpellSession(
                 Game.MINES -> "Mines lobbies"
                 Game.LINK -> "Link lobbies"
                 Game.SPOT -> "Spot lobbies"
+                Game.INSIDE_OUT -> "Inside Out lobbies"
                 else -> "Sequence"
             }
             notify("The server is older than $name and needs updating")
@@ -806,6 +867,9 @@ class SpellSession(
         pendingLinkStep?.let { if (mine.ack >= it.seq) pendingLinkStep = null }
         pendingSpotTaken?.let { if (mine.ack >= it.seq) pendingSpotTaken = null }
         pendingSpotResult?.let { if (mine.ack >= it.seq) pendingSpotResult = null }
+        pendingIoPlayers?.let { if (mine.ack >= it.seq) pendingIoPlayers = null }
+        pendingRings.values.removeAll { it.seq <= mine.ack }
+        pendingColour?.let { if (mine.ack >= it.seq) pendingColour = null }
         // Counting is the host's; if that is no longer this phone, the server would refuse
         // these for ever, so they are dropped rather than resent.
         if (message.host != me) {
@@ -818,6 +882,7 @@ class SpellSession(
             pendingLinkStep = null
             pendingSpotTaken = null
             pendingSpotResult = null
+            pendingIoPlayers = null
             dropUploads(keep = null)
         }
     }
@@ -954,6 +1019,9 @@ class SpellSession(
         pendingLinkStep = null
         pendingSpotTaken = null
         pendingSpotResult = null
+        pendingIoPlayers = null
+        pendingRings.clear()
+        pendingColour = null
         dropUploads(keep = null)
         store.clear()
     }
@@ -1118,7 +1186,29 @@ class SpellSession(
         ServerAddress.httpBase(server) + "${Protocol.SPOT_PATH}/${seat.lobby}/$round/$photo"
 
     /** The host of a lobby with something to reset: Sequence's board or Jigsaw's floor. */
-    private fun hostsReset(): Boolean = (onBoard() || onFloor()) && me != null && me == latest?.host
+    private fun hostsReset(): Boolean = (onBoard() || onFloor() || inRoom()) && me != null && me == latest?.host
+
+    /** Inside Out: seated in a lobby whose state has come, and which has the room's displays. */
+    private fun inRoom(): Boolean = lobby != null && latest?.mode == GameMode.INSIDE_OUT
+
+    private fun hostsRoom(): Boolean = inRoom() && me != null && me == latest?.host
+
+    /** Inside Out: how many play, as set here or as the server has it. */
+    private fun shownIoPlayers(): Int =
+        pendingIoPlayers?.players ?: latest?.ioPlayers?.takeIf { it in InsideOutBoard.PLAYERS } ?: InsideOutBoard.DEFAULT_PLAYERS
+
+    /**
+     * Inside Out: every display's bands, the server's with this phone's changes it has yet to
+     * take in on top -- and none of a colour taken out of play.
+     */
+    private fun shownRings(): List<String> {
+        val server = latest?.ioRings?.takeIf { it.size == InsideOutBoard.DISPLAYS }
+        val pool = InsideOutBoard.pool(shownIoPlayers())
+        return List(InsideOutBoard.DISPLAYS) { d ->
+            val rings = pendingRings[d]?.rings ?: if (pendingReset != null || server == null) InsideOutBoard.EMPTY else server[d]
+            InsideOutBoard.within(rings, pool)
+        }
+    }
 
     /** Jigsaw: the floor as the server has it, with this phone's changes it has yet to take in on top. */
     private fun shownRegions(): List<String?> {
@@ -1193,13 +1283,19 @@ class SpellSession(
                 ),
                 maxOf(pendingLinkBoard?.seq ?: 0, pendingLinkPlan?.seq ?: 0, pendingLinkStep?.seq ?: 0),
                 maxOf(pendingSpotTaken?.seq ?: 0, pendingSpotResult?.seq ?: 0),
+                maxOf(pendingIoPlayers?.seq ?: 0, pendingRings.values.maxOfOrNull { it.seq } ?: 0, pendingColour?.seq ?: 0),
             )
+            val colour = pendingColour
             val players = server?.players.orEmpty().map {
-                if (it.id == me) it.copy(letters = letters, online = seated) else it
+                if (it.id == me) {
+                    it.copy(letters = letters, online = seated, colour = if (colour != null) colour.colour?.toString() else it.colour)
+                } else {
+                    it
+                }
             }.let { list ->
                 val self = me
                 if (self != null && list.none { it.id == self }) {
-                    (list + PlayerState(self, letters, seated, lettersSeq)).sortedBy { it.id }
+                    (list + PlayerState(self, letters, seated, lettersSeq, colour?.colour?.toString())).sortedBy { it.id }
                 } else {
                     list
                 }
@@ -1242,6 +1338,8 @@ class SpellSession(
                 spotResult = if (game == Game.SPOT) shownSpotResult() else null,
                 spotPictures = if (game == Game.SPOT) shownSpotPictures() else 0,
                 spotCurrent = pendingSpotTaken == null && pendingSpotResult == null,
+                ioPlayers = if (game == Game.INSIDE_OUT) shownIoPlayers() else 0,
+                ioRings = if (game == Game.INSIDE_OUT) shownRings() else emptyList(),
             )
         }
         val id = lobby

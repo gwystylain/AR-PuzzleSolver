@@ -100,6 +100,7 @@ fun LandingScreen(
     onSelectSequence: () -> Unit,
     onSelectJigsaw: () -> Unit,
     onSelectSimon: () -> Unit,
+    onSelectInsideOut: () -> Unit,
     onSelectSpot: () -> Unit,
     onSelectLink: () -> Unit,
     /** Whether the HUD shows the debug panel, switched at the foot of the page. */
@@ -136,6 +137,8 @@ fun LandingScreen(
                 onSelectJumble()
             } + Entry(SEQUENCE_ID, "Sequence", camera = false, LOOKS.getValue(SEQUENCE_ID), "online -- phones join one lobby") {
                 onSelectSequence()
+            } + Entry(INSIDE_OUT_ID, "Inside Out", camera = false, LOOKS.getValue(INSIDE_OUT_ID), "online -- phones join one lobby") {
+                onSelectInsideOut()
             } + Entry(JIGSAW_ID, "Jigsaw", camera = false, LOOKS.getValue(JIGSAW_ID), "online -- photos taken with the camera app") {
                 onSelectJigsaw()
             } + Entry(SIMON_ID, "Simon Says", camera = false, LOOKS.getValue(SIMON_ID), null) {
@@ -255,6 +258,7 @@ private val LOOKS: Map<String, Look> = mapOf(
     SPELLINATOR_ID to Look(SPELL_ACCENT, "One word from everyone's letters, in their colours", 2400) { p, c -> spellGlyph(p, c) },
     JUMBLE_ID to Look(JUMBLE_ACCENT, "Every word that uses all your letters", 2600) { p, c -> jumbleGlyph(p, c) },
     SEQUENCE_ID to Look(SEQUENCE_ACCENT, "Every wall's numbers on one board, counted lowest first", 3200) { p, c -> sequenceGlyph(p, c) },
+    INSIDE_OUT_ID to Look(INSIDE_OUT_ACCENT, "Every display's rings, and who hits what, inside first", 3200) { p, c -> insideOutGlyph(p, c) },
     JIGSAW_ID to Look(JIGSAW_ACCENT, "Three photos of the floor, the pieces that make each shape", 3000) { p, c -> jigsawGlyph(p, c) },
     SIMON_ID to Look(SIMON_ACCENT, "Tap the colours as they flash, read the order back", 2500) { p, c -> simonGlyph(p, c) },
     SpotFinder.ID to Look(Color(0xFFFF3DCB), "Seven photos of the screen, every difference boxed", 2600) { p, c -> spotGlyph(p, c) },
@@ -766,6 +770,29 @@ private fun DrawScope.jigsawGlyph(phase: Float, accent: Color) {
         val dy = (r - 1.5f) * cell
         val at = centre + Offset(dx * cos - dy * sin, dx * sin + dy * cos) - Offset(tile / 2f, tile / 2f)
         drawRoundRect(piece, at, Size(tile, tile), CornerRadius(tile * 0.2f))
+    }
+}
+
+/**
+ * A display framed by four rings of two colours, the innermost going out one at a time --
+ * the two colours taking turns, as the players do -- then the lot lit again.
+ */
+private fun DrawScope.insideOutGlyph(phase: Float, @Suppress("UNUSED_PARAMETER") accent: Color) {
+    val s = size.minDimension
+    val centre = Offset(s / 2f, s / 2f)
+    val rings = listOf('B', 'B', 'G', 'B', 'G')
+    val hole = s * 0.14f
+    val step = (s / 2f - hole) / rings.size
+    val gone = (phase * (rings.size + 2)).toInt()
+    drawCircle(Color(0xFF0E1216), hole, centre)
+    for ((i, band) in rings.withIndex()) {
+        val colour = INSIDE_OUT_COLOURS.getValue(band)
+        drawCircle(
+            if (i < gone) colour.copy(alpha = 0.12f) else colour,
+            hole + step * (i + 0.5f),
+            centre,
+            style = Stroke(width = step * 0.7f),
+        )
     }
 }
 

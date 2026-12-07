@@ -1,0 +1,160 @@
+# Inside Out
+
+A team room of eight displays. Each display is framed by five bands of light, every band
+one player's colour; a player clears a band by hitting the display, and only the
+**innermost band still lit** can be cleared -- by the player whose colour it is. So a
+display whose inner band is blue and outer band green needs blue first, then green, and
+two blue bands in a row are two hits from the same visit. The team wants every band gone
+as soon as possible.
+
+In the app nothing is scanned. Everyone in the lobby fills in the displays on a map of the
+room, and once every display is in, each player steps through their own route on their own
+phone: the map shows the display to hit next, and nothing is spelt out in words.
+
+It is **online**, on the same lobby server as [Spellinator](SPELLINATOR.md), and plays the
+same way: one phone hosts, the rest join from the list.
+
+## The room
+
+Eight displays, numbered clockwise from the north wall. The map does not name them (it is
+the room from above, north up); the names are for these docs and the phone's log:
+
+| Display | Wall | Where |
+| --- | --- | --- |
+| **N** | north | the middle of the wall |
+| **E1**, **E2** | east | north to south, a third of the way along and two thirds |
+| **S1**, **S2**, **S3** | south | east to west, a quarter, a half and three quarters of the way along |
+| **W1**, **W2** | west | south to north, a third and two thirds |
+
+The colours are **blue, green, orange, pink and brown**, in that order: with two players
+the colours in play are blue and green, with three blue, green and orange, and so on.
+
+## Playing
+
+1. Everyone picks **Inside Out** on the landing page, under *No camera needed*.
+2. One player taps **Host a lobby**; the rest tap its code to join. Inside Out's lobbies are
+   listed only in Inside Out.
+3. The **host** sets how many play, **2** to **5** (two to start). Dropping the count takes
+   the colours out of play with it: their bands go back to unset, and a player who had one
+   picks again.
+4. **Each player taps their own colour.** It is shown on every phone beside their seat, and
+   tapped again it is given back. Two phones can share a colour -- a phone that is only
+   watching, say.
+5. **Anyone taps a display** on the map, and its five bands come up from the bottom, inner
+   on the left, under where the display is ("South wall, middle"). Tap the colours **from
+   the inside out**: each tap fills the band picked out and moves on to the next one still
+   unset. **Leave the bands the round does not use empty** -- some rounds light only two of
+   a display's five -- and tap **Next ›** to go on to the next display clockwise, the way
+   round the room. A band tapped is picked instead, to fix it. **Off** is a band that is
+   dark, for a display with nothing lit at all. **⌫ Back** unsets the last band set and
+   **Clear** all five. Every tap goes to the lobby at once; a display someone else filled
+   in can be changed like any other. Unused bands are hairlines on the map.
+6. Once **every display has at least one band set**, the plan is made on every phone, and
+   each player steps through **their own route** with **Next ›** and **‹ Back**, a visit a
+   step, the count between them (**3 / 9**, then **Done**). The map shows the step and
+   nothing else: the display to hit **pulses** in your colour -- the bands to hit on it
+   swelling, so two pulsing bands are two hits -- with a halo round it, and **one arrow**
+   comes in from the display before (none at the first step, or when you stay where you
+   are for a band of yours further out). The bands the plan has cleared by then are faint,
+   so the ones pulsing are always the innermost lit: if the display in the room still shows
+   someone else's colour inside yours, wait for them. Each phone keeps its own place; a
+   change to the board starts every route from the top again.
+7. **Wipe** (the host's, two taps) clears every display for the next round; the players'
+   colours stay. **Leave** needs two taps, as in Spellinator.
+
+The map is the room from above, north up: as the room is laid out, not as you are facing.
+
+## The plan
+
+The plan is the **quickest the whole room can be cleared** -- the time the last band goes --
+and, among plans as quick, the one with the least walking in all. Within that:
+
+- **Only the innermost band still lit can be hit,** by its own colour. Bands of one colour in
+  a row on one display are hit in one visit, one hit after another; a dark band between two
+  of a colour joins them.
+- **A player waiting on someone else's band waits at the display,** and hits the moment the
+  band inside theirs is gone.
+- **Everyone starts where they are needed first**: nobody walks to their first display.
+
+It needs the room's size and how long things take, and these are **guesses** in
+`InsideOutTiming` (`core`): a **5 m square** room, a walk of **1.5 m/s**, a **second a hit**,
+and each display reached from **half a metre** in front of its wall. The order is only as
+good as the guesses; once the room has been timed, those four numbers are the ones to change.
+
+Every phone works the plan out for itself, from the board it has -- the planner is
+deterministic, with no clocks, floats or unseeded randomness in it, so the same board gives
+the same plan on every phone, and nothing but the board is sent. A burst of taps is planned
+once, a quarter of a second after the last.
+
+### How it is found
+
+A full room is 40 bands and up to five players, too many orders to try them all, so the
+planner (`InsideOutPlanner`) works in two passes, about a third of a second on a desktop and
+0.3 to 0.7 s on the test phone (logged under `InsideOut` as `plan:`, with every colour's
+route by display name):
+
+1. **A good plan quickly**: simulated annealing over the order the visits are dealt out in,
+   600,000 steps from a fixed seed, each order turned into a plan by giving every visit the
+   earliest start its player and its display allow.
+2. **Then a search for better**, branch and bound over who goes where next, in time order. A
+   branch is dropped when it cannot beat the plan in hand: each display's bands still to go
+   take at least their hits, and each player's still to go take at least the shortest walk
+   through every display they have left (worked out once for every set of displays, on the
+   room's walks). The search stops after 1.5 million steps; it is usually that, not having
+   proved the plan best, that ends it.
+
+On the test rooms the plan is within a tenth of a second on average of the best that forty
+times as much search finds, and seven tenths at worst. On small rooms the planner is checked
+against every order of single hits, and agrees on every one.
+
+## How it works
+
+Inside Out is a lobby mode on the Spellinator server (`GameMode.INSIDE_OUT`), so it has
+everything in *How it works* in [SPELLINATOR.md](SPELLINATOR.md): seats held across a
+dropped link, resumed with a token, the link indicator, the limits and the security. What
+it adds:
+
+| Phone sends | Meaning |
+| --- | --- |
+| `browse {game}` | `game` is `inside_out`: list only Inside Out's lobbies |
+| `host {mode: inside_out}` | Open an Inside Out lobby |
+| `io_players {seq, players}` | 2 to 5 play. Host only |
+| `io_rings {seq, display, rings}` | Display `display` (0-7, clockwise from north) has these five bands, inner first. Anyone |
+| `io_colour {seq, colour}` | My colour is this one, or none when null. Each phone its own |
+| `reset {seq}` | Wipe every display. Host only |
+
+A display's bands are five characters, inner first: `B`, `G`, `O`, `P` or `N` for blue,
+green, orange, pink and brown (`N` for browN, since `B` is blue), `-` for a dark band and
+`.` for one not set -- not yet, or not used this round, which the plan takes the same way
+as `-` (`InsideOutBoard` in `Protocol.kt`). A display is in once any of its bands is set. The server turns a colour not in
+play into `.`, and refuses a player's colour not in play. The `state` it sends carries
+`ioPlayers` and `ioRings` (eight strings), and each player's `colour`.
+
+- **Whole values, numbered**, like everything else on the server: "display 3 is now
+  BBG-G", never "set band 2". Two phones changing one display at once: the later to reach
+  the server wins, on every phone. A change made with the link down is sent once it is back.
+- **No plan message.** Every phone plans for itself, so the server never sees one, and an
+  older phone in the lobby still fills in displays.
+- **A server from before Inside Out** lists no Inside Out lobbies, and hosting there opens a
+  Spellinator lobby; the phone notices, leaves it, and says the server needs updating.
+
+The phone's side is `SpellSession` with `game = Game.INSIDE_OUT`, in its own preferences
+(`insideout`) so its seat never takes another room's; the screen is `InsideOutScreen`, and
+`InsideOutPlans` turns the lobby's board into the planner's.
+
+## Testing
+
+```bash
+./gradlew :core:test --tests "*InsideOut*" :spell:test :spell-server:test :app:testDebugUnitTest --tests "*InsideOut*"
+```
+
+- `InsideOutPlannerTest` (`core`): the worked example the room was described with (blue opens
+  the shared display, green waits on it last), every plan on 150 small rooms against every
+  order of single hits, dark bands, the rules kept on full rooms with how long each takes,
+  the same plan twice, and the room's walks.
+- `ProtocolTest` (`spell`): the messages and `InsideOutBoard`.
+- `InsideOutLobbyTest` (`spell-server`): who may set what, colours out of play, the host's
+  wipe.
+- `EndToEndTest` (`spell-server`): two phones' real session code against the real server,
+  one of them setting a display while its link is down.
+- `InsideOutPlansTest` (`app`): the board as the planner takes it.

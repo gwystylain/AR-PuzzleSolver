@@ -1,5 +1,7 @@
 package com.puzzlesolver.spell
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -134,7 +136,8 @@ sealed interface ClientMessage {
 
     /**
      * From the host only: wipe the board. Sequence: every number, and the count starts again.
-     * Jigsaw: every region, for the next round.
+     * Jigsaw: every region, for the next round. Inside Out: every display's bands, keeping who
+     * plays which colour.
      */
     @Serializable
     @SerialName("reset")
@@ -223,6 +226,32 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("spot_result")
     data class SetSpotResult(val seq: Long, val result: SpotResult? = null) : ClientMessage
+
+    /**
+     * Inside Out, from the host only: [players] play this round, so the colours in play are the
+     * first that many of [InsideOutBoard.COLOURS]. Bands and players in a colour taken out of
+     * play go back to unset. A value, so a resend is harmless.
+     */
+    @Serializable
+    @SerialName("io_players")
+    data class SetInsideOutPlayers(val seq: Long, val players: Int) : ClientMessage
+
+    /**
+     * Inside Out: display [display]'s bands are now [rings], inner first, as [InsideOutBoard]
+     * spells them. Anyone in the lobby may set any display; the whole display, so a resend is
+     * harmless and two players setting different displays at once both stand.
+     */
+    @Serializable
+    @SerialName("io_rings")
+    data class SetRings(val seq: Long, val display: Int, val rings: String) : ClientMessage
+
+    /**
+     * Inside Out: the colour this player plays, one of [InsideOutBoard.COLOURS] in play, or none.
+     * Each player sets their own.
+     */
+    @Serializable
+    @SerialName("io_colour")
+    data class SetColour(val seq: Long, val colour: String? = null) : ClientMessage
 
     /** Echoed straight back as [ServerMessage.Pong], to time the round trip and prove the link is alive. */
     @Serializable
@@ -332,6 +361,22 @@ sealed interface ClientMessage {
             result != null && !SpotBoard.isValid(result) -> "bad result"
             else -> null
         }
+        is SetInsideOutPlayers -> when {
+            seq < 0 -> "bad seq"
+            players !in InsideOutBoard.PLAYERS -> "${InsideOutBoard.PLAYERS.first}-${InsideOutBoard.PLAYERS.last} players"
+            else -> null
+        }
+        is SetRings -> when {
+            seq < 0 -> "bad seq"
+            display !in 0 until InsideOutBoard.DISPLAYS -> "bad display"
+            !InsideOutBoard.isValidRings(rings) -> "bad rings"
+            else -> null
+        }
+        is SetColour -> when {
+            seq < 0 -> "bad seq"
+            colour != null && !InsideOutBoard.isColour(colour) -> "bad colour"
+            else -> null
+        }
     }
 }
 
@@ -425,6 +470,13 @@ sealed interface ServerMessage {
          * what it can fetch. 0 with no result.
          */
         val spotPictures: Int = 0,
+        /** Inside Out: how many play this round; 0 in any other lobby. */
+        val ioPlayers: Int = 0,
+        /**
+         * Inside Out: the room's displays, [InsideOutBoard.DISPLAYS] of them in the room's order,
+         * each its bands inner first as [InsideOutBoard] spells them. Empty in any other lobby.
+         */
+        val ioRings: List<String> = emptyList(),
     ) : ServerMessage
 
     /** You have left; you are browsing again. */
@@ -518,6 +570,14 @@ enum class GameMode {
      */
     @SerialName("spot")
     SPOT,
+
+    /**
+     * The room of ringed displays: anyone sets each display's bands from the players' colours,
+     * and every phone shows who hits which display when, inner bands first. Listed apart. See
+     * [InsideOutBoard].
+     */
+    @SerialName("inside_out")
+    INSIDE_OUT,
     ;
 
     /** Whose lobby list a lobby playing this appears in. */
@@ -528,6 +588,7 @@ enum class GameMode {
             MINES -> Game.MINES
             LINK -> Game.LINK
             SPOT -> Game.SPOT
+            INSIDE_OUT -> Game.INSIDE_OUT
             else -> Game.SPELLINATOR
         }
 }
@@ -555,6 +616,9 @@ enum class Game {
 
     @SerialName("spot")
     SPOT,
+
+    @SerialName("inside_out")
+    INSIDE_OUT,
 }
 
 /**
@@ -885,6 +949,54 @@ data class SpotPhoto(
     val crop: List<Float>? = null,
 )
 
+/**
+ * The board of an Inside Out lobby: the room's [DISPLAYS] displays, each framed by [RINGS] bands
+ * of light, every band one player's colour. A display is its bands inner first, a letter each:
+ * a colour of [COLOURS], [OFF] for one that is not lit, or [UNSET] for one nobody has set --
+ * which is also how a band the round does not use is left: some rounds light only two of a
+ * display's five. A display is in once any of its bands is set.
+ * Displays are in the room's order: 1 on the north wall, 2-3 east, 4-6 south, 7-8 west,
+ * clockwise.
+ *
+ * The colours in play are the first of [COLOURS], as many as the host says play ([pool]);
+ * each player says which is theirs. The phones work out the plan from the board, each its
+ * own, the same on every one; the server only keeps the board.
+ */
+object InsideOutBoard {
+    const val DISPLAYS = 8
+    const val RINGS = 5
+
+    /** Blue, green, orange, pink, brown (N: B is blue): the room's colours, in the order players are added. */
+    const val COLOURS = "BGOPN"
+    const val UNSET = '.'
+    const val OFF = '-'
+
+    val PLAYERS: IntRange = 2..5
+    const val DEFAULT_PLAYERS = 2
+
+    /** A display nobody has set. */
+    val EMPTY: String = UNSET.toString().repeat(RINGS)
+
+    /** The colours in play when [players] play. */
+    fun pool(players: Int): String = COLOURS.take(players.coerceIn(PLAYERS))
+
+    fun isValidRings(rings: String): Boolean =
+        rings.length == RINGS && rings.all { it == UNSET || it == OFF || it in COLOURS }
+
+    fun isColour(colour: String): Boolean = colour.length == 1 && colour[0] in COLOURS
+
+    /** [rings] with every band of a colour not in [pool] unset. */
+    fun within(rings: String, pool: String): String =
+        String(CharArray(rings.length) { i -> rings[i].let { if (it in COLOURS && it !in pool) UNSET else it } })
+
+    /** Whether anyone has set [display]: any of its bands a colour, or off. The rest are not in use. */
+    fun isSet(display: String): Boolean = display.any { it != UNSET }
+
+    /** Every display set, so the plan can be made: bands still unset are ones the round does not use. */
+    fun complete(displays: List<String>): Boolean =
+        displays.size == DISPLAYS && displays.all { it.length == RINGS && isSet(it) }
+}
+
 /** The rule of a Tic-Tac-Toe lobby. */
 object TicTacToe {
     /** A word must have at least one of these, as a [LetterMask]. */
@@ -915,7 +1027,19 @@ object OneAndDone {
  * [ack] is the last of their changes applied.
  */
 @Serializable
-data class PlayerState(val id: Int, val letters: String, val online: Boolean, val ack: Long)
+data class PlayerState(
+    val id: Int,
+    val letters: String,
+    val online: Boolean,
+    val ack: Long,
+    /**
+     * Inside Out: the colour they play, one of [InsideOutBoard.COLOURS]; null until they say.
+     * Left out when null, so a word lobby's five seats cost nothing for it.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val colour: String? = null,
+)
 
 /** The `code` of a [ServerMessage.Error]. */
 object ErrorCode {
@@ -932,7 +1056,8 @@ object ErrorCode {
      * Only a One and Done 2.0 lobby's host saves its words, only a Sequence lobby's host counts
      * or resets, only a Jigsaw lobby's host resets, only a Mines lobby's host sends the
      * board and the plan, only a Link lobby's host sends the board and the plan and steps
-     * through it, and only a Spot lobby's host sends the count, the answer and the pictures.
+     * through it, only a Spot lobby's host sends the count, the answer and the pictures, and
+     * only an Inside Out lobby's host says how many play and wipes the displays.
      */
     const val NOT_HOST = "not_host"
 }

@@ -2,6 +2,7 @@ package com.puzzlesolver.spell.server
 
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
+import com.puzzlesolver.spell.InsideOutBoard
 import com.puzzlesolver.spell.JigsawBoard
 import com.puzzlesolver.spell.LinkPlan
 import com.puzzlesolver.spell.LinkTurn
@@ -540,6 +541,68 @@ class EndToEndTest {
         // Shown on the phone that read it at once, link or no link.
         b.await("shown here") { it.room?.regions?.get(JigsawBoard.RIGHT) == "YYY/Y.." }
         a.await("arrived elsewhere", timeoutMillis = 10_000) { it.room?.regions?.get(JigsawBoard.RIGHT) == "YYY/Y.." }
+    }
+
+    @Test
+    fun `inside out through the phones - the host's players, anyone's rings, each their own colour`() {
+        val s = server()
+        val a = session(s.port, game = Game.INSIDE_OUT)
+        val b = session(s.port, game = Game.INSIDE_OUT)
+        val id = a.hostLobby(GameMode.INSIDE_OUT)
+        b.joinLobby(id)
+        assertEquals(InsideOutBoard.DEFAULT_PLAYERS, b.state.value.room!!.ioPlayers)
+        assertEquals(List(InsideOutBoard.DISPLAYS) { InsideOutBoard.EMPTY }, b.state.value.room!!.ioRings)
+
+        b.setInsideOutPlayers(3) // not the host: the phone does not even ask
+        a.setInsideOutPlayers(3)
+        // Orange is offered once it is in play; the server would not take it before.
+        b.await("three play") { it.room?.ioPlayers == 3 }
+        b.setRings(0, "BBOG-")
+        a.setRings(7, "OOOOO")
+        b.setColour('O')
+        a.setColour('B')
+        for (p in listOf(a, b)) {
+            p.await("the room") { st ->
+                st.room?.let { r ->
+                    r.current && r.ioPlayers == 3 && r.ioRings[0] == "BBOG-" && r.ioRings[7] == "OOOOO" &&
+                        r.players.map { it.colour } == listOf("B", "O")
+                } == true
+            }
+        }
+        assertEquals('O', b.state.value.room!!.colour)
+
+        // Two play again: orange goes, with its bands and its player.
+        a.setInsideOutPlayers(2)
+        for (p in listOf(a, b)) {
+            p.await("orange gone") { st ->
+                st.room?.let { r -> r.current && r.ioRings[0] == "BB.G-" && r.ioRings[7] == InsideOutBoard.EMPTY } == true
+            }
+        }
+        b.await("no colour") { it.room?.let { r -> r.current && r.colour == null } == true }
+
+        a.resetBoard()
+        for (p in listOf(a, b)) {
+            p.await("wiped") { st -> st.room?.let { r -> r.current && r.ioRings.all { it == InsideOutBoard.EMPTY } } == true }
+        }
+        assertEquals('B', a.state.value.room!!.colour)
+    }
+
+    @Test
+    fun `a display set while the link is down goes through once it is back`() {
+        val s = server()
+        val proxy = proxy(s)
+        val a = session(s.port, game = Game.INSIDE_OUT)
+        val b = session(proxy.port, game = Game.INSIDE_OUT)
+        val id = a.hostLobby(GameMode.INSIDE_OUT)
+        b.joinLobby(id)
+
+        proxy.freeze()
+        b.setRings(4, "GBGB.")
+        b.setColour('G')
+        b.await("shown here") { it.room?.let { r -> r.ioRings[4] == "GBGB." && r.colour == 'G' } == true }
+        a.await("arrived elsewhere", timeoutMillis = 10_000) { st ->
+            st.room?.let { r -> r.ioRings[4] == "GBGB." && r.players.any { it.colour == "G" } } == true
+        }
     }
 
     @Test

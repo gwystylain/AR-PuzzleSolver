@@ -150,6 +150,16 @@ numbered on the box and on the ends alike. Pieces turn but never mirror, and gre
 ever the box. The photo stays on the phone; only the grid is sent. See
 [docs/JIGSAW.md](docs/JIGSAW.md).
 
+**Inside Out** is a room of eight displays, each framed by five bands of light in the
+players' colours, where only the innermost band still lit can be cleared, by its own colour.
+Nothing is scanned: on the same server, with its lobbies listed apart, the host says how
+many play (two to five: blue, green, orange, pink, brown), each player taps their colour,
+and anyone taps a display on a map of the room and its bands' colours from the inside out,
+leaving empty the bands the round does not use. Once every display is in, every phone works
+out the quickest way to clear the room, and each player steps through their own route with
+Next and Back: the display to hit pulses on the map, with one arrow in from the display
+before. See [docs/INSIDE_OUT.md](docs/INSIDE_OUT.md).
+
 Gems, Terminal and Spot do **not** use the AR pipeline. All three own the camera directly
 and read each frame in image space with no pose, wall fit or canvas. Gems does because
 ARCore will not let it set an exposure the gem rings are visible at. Terminal does because
