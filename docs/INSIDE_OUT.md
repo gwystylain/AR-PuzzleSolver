@@ -45,18 +45,18 @@ the colours in play are blue and green, with three blue, green and orange, and s
    the inside out**: each tap fills the band picked out and moves on to the next one still
    unset. **Leave the bands the round does not use empty** -- some rounds light only two of
    a display's five -- and tap **Next ›** to go on to the next display clockwise, the way
-   round the room. A band tapped is picked instead, to fix it. **Off** is a band that is
-   dark, for a display with nothing lit at all. **⌫ Back** unsets the last band set and
-   **Clear** all five. Every tap goes to the lobby at once; a display someone else filled
-   in can be changed like any other. Unused bands are hairlines on the map.
+   round the room. A band tapped is picked instead, to fix it. **⌫ Back** unsets the last
+   band set and **Clear** all five. Every tap goes to the lobby at once; a display someone
+   else filled in can be changed like any other. On the map each display is a dark screen
+   framed by five rectangles, the inner band nearest the screen; unused bands are hairlines.
 6. Once **every display has at least one band set**, the plan is made on every phone, and
    each player steps through **their own route** with **Next ›** and **‹ Back**, a visit a
    step, the count between them (**3 / 9**, then **Done**). The map shows the step and
-   nothing else: the display to hit **pulses** in your colour -- the bands to hit on it
-   swelling, so two pulsing bands are two hits -- with a halo round it, and **one arrow**
+   nothing else: on the display to hit, the bands to hit are in your colour with **a light
+   running round** each, so two running bands are two hits, and **one arrow**, pulsing,
    comes in from the display before (none at the first step, or when you stay where you
    are for a band of yours further out). The bands the plan has cleared by then are faint,
-   so the ones pulsing are always the innermost lit: if the display in the room still shows
+   so the ones running are always the innermost lit: if the display in the room still shows
    someone else's colour inside yours, wait for them. Each phone keeps its own place; a
    change to the board starts every route from the top again.
 7. **Wipe** (the host's, two taps) clears every display for the next round; the players'
@@ -70,8 +70,8 @@ The plan is the **quickest the whole room can be cleared** -- the time the last 
 and, among plans as quick, the one with the least walking in all. Within that:
 
 - **Only the innermost band still lit can be hit,** by its own colour. Bands of one colour in
-  a row on one display are hit in one visit, one hit after another; a dark band between two
-  of a colour joins them.
+  a row on one display are hit in one visit, one hit after another; a band left empty
+  between two of a colour joins them.
 - **A player waiting on someone else's band waits at the display,** and hits the moment the
   band inside theirs is gone.
 - **Everyone starts where they are needed first**: nobody walks to their first display.
@@ -124,14 +124,15 @@ it adds:
 | `reset {seq}` | Wipe every display. Host only |
 
 A display's bands are five characters, inner first: `B`, `G`, `O`, `P` or `N` for blue,
-green, orange, pink and brown (`N` for browN, since `B` is blue), `-` for a dark band and
-`.` for one not set -- not yet, or not used this round, which the plan takes the same way
-as `-` (`InsideOutBoard` in `Protocol.kt`). A display is in once any of its bands is set. The server turns a colour not in
+green, orange, pink and brown (`N` for browN, since `B` is blue), and `.` for one not set
+-- not yet, or not used this round (`InsideOutBoard` in `Protocol.kt`). `-`, a dark band,
+is still read, and planned as `.`, but the app no longer sets one: the room's bands are
+never dark. A display is in once any of its bands is set. The server turns a colour not in
 play into `.`, and refuses a player's colour not in play. The `state` it sends carries
 `ioPlayers` and `ioRings` (eight strings), and each player's `colour`.
 
 - **Whole values, numbered**, like everything else on the server: "display 3 is now
-  BBG-G", never "set band 2". Two phones changing one display at once: the later to reach
+  BBG..", never "set band 2". Two phones changing one display at once: the later to reach
   the server wins, on every phone. A change made with the link down is sent once it is back.
 - **No plan message.** Every phone plans for itself, so the server never sees one, and an
   older phone in the lobby still fills in displays.

@@ -774,24 +774,27 @@ private fun DrawScope.jigsawGlyph(phase: Float, accent: Color) {
 }
 
 /**
- * A display framed by four rings of two colours, the innermost going out one at a time --
- * the two colours taking turns, as the players do -- then the lot lit again.
+ * A display framed by five rectangles of light in two colours, the innermost going out one at
+ * a time -- the two colours taking turns, as the players do -- then the lot lit again.
  */
 private fun DrawScope.insideOutGlyph(phase: Float, @Suppress("UNUSED_PARAMETER") accent: Color) {
     val s = size.minDimension
-    val centre = Offset(s / 2f, s / 2f)
     val rings = listOf('B', 'B', 'G', 'B', 'G')
-    val hole = s * 0.14f
-    val step = (s / 2f - hole) / rings.size
+    val w = s
+    val h = s * 0.72f
+    val top = (s - h) / 2f
+    val pitch = h * 0.085f
     val gone = (phase * (rings.size + 2)).toInt()
-    drawCircle(Color(0xFF0E1216), hole, centre)
+    val screen = pitch * rings.size + pitch * 0.3f
+    drawRect(Color(0xFF0E1216), Offset(screen, top + screen), Size(w - 2 * screen, h - 2 * screen))
     for ((i, band) in rings.withIndex()) {
+        val inset = pitch * (rings.size - 1 - i) + pitch / 2f
         val colour = INSIDE_OUT_COLOURS.getValue(band)
-        drawCircle(
+        drawRect(
             if (i < gone) colour.copy(alpha = 0.12f) else colour,
-            hole + step * (i + 0.5f),
-            centre,
-            style = Stroke(width = step * 0.7f),
+            Offset(inset, top + inset),
+            Size(w - 2 * inset, h - 2 * inset),
+            style = Stroke(width = pitch * 0.7f),
         )
     }
 }

@@ -2,6 +2,10 @@ package com.puzzlesolver.app.ui
 
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.SweepGradientShader
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -99,8 +103,8 @@ private const val TAG = "InsideOut"
  * Each player taps their own colour. Anyone taps a display on the map and taps its bands'
  * colours from the inside out, leaving empty the ones the round does not use. The plan is
  * worked out on every phone from the board, the same on each, and each player steps through
- * their own route with Back and Next: the display to hit pulses on the map, the bands to hit
- * on it swelling, with an arrow in from the display before. Nothing is spelt out in words.
+ * their own route with Back and Next: on the map a light runs round the bands to hit, and a
+ * pulsing arrow comes in from the display before. Nothing is spelt out in words.
  */
 @Composable
 fun InsideOutScreen(
@@ -500,46 +504,82 @@ private fun ResetButton(enabled: Boolean, onReset: () -> Unit) {
 // --- The map -------------------------------------------------------------
 
 /**
- * Where everything goes on a map [width] by [height]: the room a square at the top, north up,
- * each display a disc of rings just inside its wall.
+ * Where everything goes on a map [width] by [height]: the room as a box at the top, north up,
+ * as tall as the space allows up to half as tall again as it is wide, and its displays on a
+ * grid of three columns and four rows -- N in the middle of the top row, the east wall's two
+ * down the right, the west wall's down the left, the south wall's three along the bottom --
+ * each as large as its cell allows, the room's own shape: wider than tall.
  */
 private class MapGeometry(width: Float, height: Float) {
-    val side = min(width, height) * 0.94f
-    val left = (width - side) / 2f
-    val top = min((height - side) / 2f, side * 0.03f)
+    val roomWidth: Float
+    val roomHeight: Float
 
-    /** A display's outer radius. */
-    val radius = side * 0.088f
-
-    val centres: List<Offset> = InsideOutRoom.PLACES.map { p ->
-        val inset = radius * 1.25f / side
-        val x = when {
-            p.x <= 0.0 -> inset
-            p.x >= 1.0 -> 1f - inset
-            else -> p.x.toFloat()
-        }
-        val y = when {
-            p.y <= 0.0 -> inset
-            p.y >= 1.0 -> 1f - inset
-            else -> p.y.toFloat()
-        }
-        Offset(left + x * side, top + (1f - y) * side)
+    init {
+        var w = width * 0.98f
+        var h = height * 0.98f
+        if (h > w * 1.5f) h = w * 1.5f
+        if (h < w * 0.9f) w = h / 0.9f
+        roomWidth = w
+        roomHeight = h
     }
 
-    val middle = Offset(left + side / 2f, top + side / 2f)
+    val left = (width - roomWidth) / 2f
+    val top = min((height - roomHeight) / 2f, roomHeight * 0.01f)
+    private val pad = roomWidth * 0.025f
+    private val cellWidth = (roomWidth - 2 * pad) / 3f
+    private val cellHeight = (roomHeight - 2 * pad) / 4f
 
-    /** The display a tap at [at] is on, or null. */
-    fun displayAt(at: Offset): Int? {
-        val nearest = centres.indices.minByOrNull { (centres[it] - at).getDistance() } ?: return null
-        return nearest.takeIf { (centres[it] - at).getDistance() <= radius * 1.5f }
+    /** Every display's size: as wide as its cell allows, and between 1.15 and 1.7 times as wide as tall. */
+    val size: Size = run {
+        var h = min(cellHeight * 0.84f, cellWidth * 0.93f / 1.15f)
+        val w = min(cellWidth * 0.93f, h * 1.7f)
+        h = min(h, w / 1.15f)
+        Size(w, h)
+    }
+
+    val centres: List<Offset> = InsideOutRoom.PLACES.map { p ->
+        val column = when {
+            p.x < 0.4 -> 0
+            p.x > 0.6 -> 2
+            else -> 1
+        }
+        val row = when {
+            p.y >= 1.0 -> 0
+            p.y <= 0.0 -> 3
+            p.y > 0.5 -> 1
+            else -> 2
+        }
+        Offset(left + pad + cellWidth * (column + 0.5f), top + pad + cellHeight * (row + 0.5f))
+    }
+
+    val middle = Offset(left + roomWidth / 2f, top + roomHeight / 2f)
+
+    /** Where the compass mark goes: the top-left cell, which has no display. */
+    val compass = Offset(left + pad + cellWidth * 0.3f, top + pad + cellHeight * 0.25f)
+
+    /** The display a tap at [at] is on, or near: within its cell. */
+    fun displayAt(at: Offset): Int? = centres.indices.firstOrNull {
+        val c = centres[it]
+        kotlin.math.abs(at.x - c.x) <= cellWidth / 2f && kotlin.math.abs(at.y - c.y) <= cellHeight / 2f
+    }
+
+    /** The point on the edge of the display at [centre], [gap] out from it, in the direction [unit]. */
+    fun edge(centre: Offset, unit: Offset, gap: Float): Offset {
+        val hw = size.width / 2f + gap
+        val hh = size.height / 2f + gap
+        val t = min(
+            if (unit.x != 0f) hw / kotlin.math.abs(unit.x) else Float.MAX_VALUE,
+            if (unit.y != 0f) hh / kotlin.math.abs(unit.y) else Float.MAX_VALUE,
+        )
+        return centre + unit * t
     }
 }
 
 /**
- * The room from above: its walls, and every display as a disc of its bands, inner band in the
- * middle. With a [focus], the display to hit next pulses in [tint] -- the bands to hit on it
- * swelling and fading, a halo round it -- an arrow comes in from the display before, and the
- * bands gone by then are faint.
+ * The room from above, its displays face on: each a dark screen in five rectangles of light,
+ * inner band nearest the screen. With a [focus], the bands to hit on the display to hit next
+ * have a light running round them in [tint], one arrow comes in from the display before,
+ * pulsing, and the bands gone by then are faint.
  */
 @Composable
 private fun RoomMap(
@@ -556,8 +596,14 @@ private fun RoomMap(
     val pulse by beat.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "pulse",
+    )
+    val spin by beat.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "spin",
     )
     Canvas(
         modifier.pointerInput(Unit) {
@@ -570,32 +616,34 @@ private fun RoomMap(
         drawRoundRect(
             WALL,
             Offset(g.left, g.top),
-            Size(g.side, g.side),
-            CornerRadius(g.side * 0.03f),
+            Size(g.roomWidth, g.roomHeight),
+            CornerRadius(g.roomWidth * 0.03f),
             style = Stroke(width = 2.dp.toPx()),
         )
         drawCentred(
             measurer,
             "N ↑",
-            Offset(g.left + g.side * 0.07f, g.top + g.side * 0.06f),
+            g.compass,
             TextStyle(color = TEXT_FAINT, fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
         )
         val target = focus?.target
-        val from = focus?.from
-        if (target != null && from != null) {
-            arrow(g.centres[from], g.centres[target.display], g.middle, g.radius, tint)
-        }
         for (d in g.centres.indices) {
+            val targets = focus?.targets(d) ?: 0
             display(
                 g.centres[d],
-                g.radius,
+                g.size,
                 rings[d],
                 cleared = focus?.cleared?.get(d) ?: 0,
-                targets = focus?.targets(d) ?: 0,
+                targets = targets,
                 tint = tint,
-                pulse = pulse,
+                // Read only where it is drawn, so a map with nothing to hit is not redrawn every frame.
+                spin = if (targets != 0) spin else 0f,
                 editing = d == editing,
             )
+        }
+        val from = focus?.from
+        if (target != null && from != null) {
+            arrow(g, g.centres[from], g.centres[target.display], tint, pulse)
         }
     }
 }
@@ -607,80 +655,116 @@ private fun DrawScope.drawCentred(measurer: TextMeasurer, text: String, at: Offs
 }
 
 /**
- * A display of [radius] at [centre]: its bands as rings, inner first from the middle out. A
- * band unset is one the round does not use, drawn as a hairline. Bands in [cleared] are faint;
- * bands in [targets] pulse in [tint] with [pulse], and the display gets a halo.
+ * A rectangle [inset] in from one [outer] by [size] at [centre], its corners cut as the room's
+ * displays' are: the cut shrinks inward with the inset, so the bands stay evenly apart.
+ */
+private fun frame(centre: Offset, size: Size, inset: Float, outerCut: Float): Path {
+    val l = centre.x - size.width / 2f + inset
+    val t = centre.y - size.height / 2f + inset
+    val r = centre.x + size.width / 2f - inset
+    val b = centre.y + size.height / 2f - inset
+    val c = (outerCut - inset * 0.414f).coerceAtLeast(0f)
+    return Path().apply {
+        moveTo(l + c, t)
+        lineTo(r - c, t)
+        lineTo(r, t + c)
+        lineTo(r, b - c)
+        lineTo(r - c, b)
+        lineTo(l + c, b)
+        lineTo(l, b - c)
+        lineTo(l, t + c)
+        close()
+    }
+}
+
+/**
+ * A display of [size] at [centre]: a dark screen framed by its bands, inner first from the
+ * screen out. A band unset is one the round does not use, drawn as a hairline. Bands in
+ * [cleared] are faint; bands in [targets] are [tint], with a brighter light running round
+ * them, [spin] of the way round.
  */
 private fun DrawScope.display(
     centre: Offset,
-    radius: Float,
+    size: Size,
     bands: String,
     cleared: Int,
     targets: Int,
     tint: Color,
-    pulse: Float,
+    spin: Float,
     editing: Boolean,
 ) {
-    val hole = radius * 0.36f
-    val step = (radius - hole) / InsideOutBoard.RINGS
-    drawCircle(SCREEN, hole, centre)
+    val pitch = size.height * 0.075f
+    val stroke = pitch * 0.72f
+    val cut = size.height * 0.16f
+    val screen = pitch * InsideOutBoard.RINGS + pitch * 0.35f
+    drawPath(frame(centre, size, screen, cut), SCREEN)
     for ((i, band) in bands.withIndex()) {
-        val r = hole + step * (i + 0.5f)
+        // Band 0, the inner, is nearest the screen.
+        val inset = pitch * (InsideOutBoard.RINGS - 1 - i) + pitch / 2f
+        val path = frame(centre, size, inset, cut)
         val bit = 1 shl i
         when {
-            band == InsideOutBoard.UNSET -> drawCircle(UNSET_BAND, r, centre, style = Stroke(width = step * 0.3f))
-            band == InsideOutBoard.OFF -> drawCircle(OFF_BAND, r, centre, style = Stroke(width = step * 0.75f))
-            targets and bit != 0 -> drawCircle(
-                tint.copy(alpha = 0.7f + 0.3f * pulse),
-                r,
-                centre,
-                style = Stroke(width = step * (0.7f + 0.3f * pulse)),
-            )
-            cleared and bit != 0 -> drawCircle(colourOf(band).copy(alpha = 0.14f), r, centre, style = Stroke(width = step * 0.5f))
-            else -> drawCircle(colourOf(band), r, centre, style = Stroke(width = step * 0.75f))
+            band == InsideOutBoard.UNSET -> drawPath(path, UNSET_BAND, style = Stroke(width = 1.dp.toPx()))
+            band == InsideOutBoard.OFF -> drawPath(path, OFF_BAND, style = Stroke(width = stroke))
+            targets and bit != 0 -> {
+                drawPath(path, tint.copy(alpha = 0.45f), style = Stroke(width = stroke))
+                drawPath(path, runningLight(centre, tint, spin), style = Stroke(width = stroke * 1.15f))
+            }
+            cleared and bit != 0 -> drawPath(path, colourOf(band).copy(alpha = 0.14f), style = Stroke(width = stroke * 0.6f))
+            else -> drawPath(path, colourOf(band), style = Stroke(width = stroke))
         }
     }
-    if (targets != 0) {
-        drawCircle(
-            tint.copy(alpha = 0.2f + 0.45f * pulse),
-            radius + step * (0.8f + 0.6f * pulse),
-            centre,
-            style = Stroke(width = 3.dp.toPx()),
-        )
+    if (editing) {
+        drawPath(frame(centre, size, -4.dp.toPx(), cut), Color.White, style = Stroke(width = 2.dp.toPx()))
     }
-    if (editing) drawCircle(Color.White, radius + step * 0.6f, centre, style = Stroke(width = 2.dp.toPx()))
 }
 
 /**
- * A walk from the display at [from] to the one at [to], each [radius] across, as an arrow
- * bowed towards [middle], so a walk along a wall clears the displays between. A walk to the
- * display next door bows well out into the room: drawn straight, the gap between two
- * neighbours leaves room for little more than the head.
+ * A light running round a band: [tint] brightening to near white at its head, fading out
+ * behind, its head [spin] of a turn round [centre].
  */
-private fun DrawScope.arrow(from: Offset, to: Offset, middle: Offset, radius: Float, colour: Color) {
+private fun runningLight(centre: Offset, tint: Color, spin: Float): ShaderBrush {
+    val head = lerp(tint, Color.White, 0.6f)
+    val shader = SweepGradientShader(
+        centre,
+        listOf(tint.copy(alpha = 0f), tint.copy(alpha = 0f), tint, head),
+        listOf(0f, 0.55f, 0.93f, 1f),
+    )
+    shader.setLocalMatrix(android.graphics.Matrix().apply { setRotate(spin * 360f, centre.x, centre.y) })
+    return ShaderBrush(shader)
+}
+
+/**
+ * The walk from the display at [from] to the one at [to] as an arrow, pulsing with [pulse]:
+ * bowed towards the room's middle, so a walk along a wall clears the displays between, and
+ * well out into the room for a display next door, which a straight line would barely reach.
+ */
+private fun DrawScope.arrow(g: MapGeometry, from: Offset, to: Offset, colour: Color, pulse: Float) {
     val length = (to - from).getDistance()
-    if (length < radius * 2.2f) return
-    val bow = if (length < radius * 4f) 0.6f else 0.2f
+    if (length < 1f) return
     val unit = (to - from) / length
     var normal = Offset(-unit.y, unit.x)
     val half = (from + to) / 2f
-    if ((middle - half).x * normal.x + (middle - half).y * normal.y < 0f) normal = -normal
-    val control = half + normal * (length * bow)
-    // Off the discs along the curve's own direction at each end, clear of the target's halo.
+    if ((g.middle - half).x * normal.x + (g.middle - half).y * normal.y < 0f) normal = -normal
+    val near = length < g.size.width * 1.6f
+    val control = half + normal * (length * if (near) 0.75f else 0.2f)
+    // Off the displays along the curve's own direction at each end.
     val leave = (control - from) / (control - from).getDistance()
     val arrive = (to - control) / (to - control).getDistance()
-    val start = from + leave * (radius * 1.05f)
-    val end = to - arrive * (radius * 1.45f)
-    val width = 3.5.dp.toPx()
+    val gap = 4.dp.toPx()
+    val start = g.edge(from, leave, gap)
+    val end = g.edge(to, -arrive, gap)
+    val width = (3f + 2.5f * pulse).dp.toPx()
+    val ink = colour.copy(alpha = 0.55f + 0.45f * pulse)
     val curve = Path().apply {
         moveTo(start.x, start.y)
         quadraticTo(control.x, control.y, end.x, end.y)
     }
-    drawPath(curve, colour, style = Stroke(width = width, cap = StrokeCap.Round))
-    val head = radius * 0.5f
+    drawPath(curve, ink, style = Stroke(width = width, cap = StrokeCap.Round))
+    val head = g.size.height * 0.22f
     val side = Offset(-arrive.y, arrive.x)
-    drawLine(colour, end, end - arrive * head + side * (head * 0.6f), width, StrokeCap.Round)
-    drawLine(colour, end, end - arrive * head - side * (head * 0.6f), width, StrokeCap.Round)
+    drawLine(ink, end, end - arrive * head + side * (head * 0.6f), width, StrokeCap.Round)
+    drawLine(ink, end, end - arrive * head - side * (head * 0.6f), width, StrokeCap.Round)
 }
 
 // --- The route -----------------------------------------------------------
@@ -866,7 +950,6 @@ private fun RingEditor(
                 for (c in pool) BandKey(nameOf(c), colourOf(c), INK, Modifier.weight(1f).height(56.dp)) { put(c) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BandKey("Off", KEY_DARK, TEXT, Modifier.weight(1f)) { put(InsideOutBoard.OFF) }
                 BandKey("⌫ Back", KEY_DARK, TEXT, Modifier.weight(1f), enabled = shown.any { it != InsideOutBoard.UNSET }) {
                     val last = shown.indexOfLast { it != InsideOutBoard.UNSET }
                     send(shown.substring(0, last) + InsideOutBoard.UNSET + shown.substring(last + 1))
