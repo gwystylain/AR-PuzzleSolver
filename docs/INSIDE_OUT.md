@@ -3,7 +3,7 @@
 A team room of eight displays. Each display is framed by five bands of light, every band
 one player's colour; a player clears a band by hitting the display, and only the
 **innermost band still lit** can be cleared -- by the player whose colour it is. So a
-display whose inner band is blue and outer band green needs blue first, then green, and
+display whose inner band is blue and outer band red needs blue first, then red, and
 two blue bands in a row are two hits from the same visit. The team wants every band gone
 as soon as possible.
 
@@ -26,8 +26,8 @@ the room from above, north up); the names are for these docs and the phone's log
 | **S1**, **S2**, **S3** | south | east to west, a quarter, a half and three quarters of the way along |
 | **W1**, **W2** | west | south to north, a third and two thirds |
 
-The colours are **blue, green, orange, pink and brown**, in that order: with two players
-the colours in play are blue and green, with three blue, green and orange, and so on.
+The colours are **blue, red, orange, pink and brown**, in that order: with two players
+the colours in play are blue and red, with three blue, red and orange, and so on.
 
 ## Playing
 
@@ -124,8 +124,9 @@ it adds:
 | `reset {seq}` | Wipe every display. Host only |
 
 A display's bands are five characters, inner first: `B`, `G`, `O`, `P` or `N` for blue,
-green, orange, pink and brown (`N` for browN, since `B` is blue), and `.` for one not set
--- not yet, or not used this round (`InsideOutBoard` in `Protocol.kt`). `-`, a dark band,
+red, orange, pink and brown (`N` for browN, since `B` is blue; red is `G` because it was first
+taken for green, and kept so that older phones and servers still agree), and `.` for one not
+set -- not yet, or not used this round (`InsideOutBoard` in `Protocol.kt`). `-`, a dark band,
 is still read, and planned as `.`, but the app no longer sets one: the room's bands are
 never dark. A display is in once any of its bands is set. The server turns a colour not in
 play into `.`, and refuses a player's colour not in play. The `state` it sends carries
@@ -150,7 +151,7 @@ The phone's side is `SpellSession` with `game = Game.INSIDE_OUT`, in its own pre
 ```
 
 - `InsideOutPlannerTest` (`core`): the worked example the room was described with (blue opens
-  the shared display, green waits on it last), every plan on 150 small rooms against every
+  the shared display, the other colour waits on it last), every plan on 150 small rooms against every
   order of single hits, dark bands, the rules kept on full rooms with how long each takes,
   the same plan twice, and the room's walks.
 - `ProtocolTest` (`spell`): the messages and `InsideOutBoard`.

@@ -9,8 +9,8 @@ import kotlin.random.Random
  *
  * Every player is one colour, and every band of that colour is theirs to clear -- but only once
  * every band inside it is gone. So a display is a stack, innermost band on top, and the room is
- * a set of stacks the players unpick together: green cannot touch a display whose inner band
- * is blue until blue has been, and blue should go there first if green is waiting on it.
+ * a set of stacks the players unpick together: red cannot touch a display whose inner band
+ * is blue until blue has been, and blue should go there first if red is waiting on it.
  *
  * A player's bands of one colour that lie next to each other on a display are hit together,
  * one after the other, as one [Visit]: walking away between them only delays the bands

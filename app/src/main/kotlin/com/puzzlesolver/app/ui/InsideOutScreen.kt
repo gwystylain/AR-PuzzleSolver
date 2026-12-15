@@ -99,7 +99,7 @@ private const val TAG = "InsideOut"
  *
  * Spellinator's lobby -- the same server, host and join, seats kept across a dropped link --
  * with a map of the room in place of the letters. The host says how many play, two to five:
- * the colours in play are that many of blue, green, orange, pink and brown, in that order.
+ * the colours in play are that many of blue, red, orange, pink and brown, in that order.
  * Each player taps their own colour. Anyone taps a display on the map and taps its bands'
  * colours from the inside out, leaving empty the ones the round does not use. The plan is
  * worked out on every phone from the board, the same on each, and each player steps through
@@ -143,16 +143,16 @@ fun InsideOutScreen(
     }
 }
 
-/** The room's colours, as [InsideOutBoard.COLOURS] spells them. */
+/** The room's colours, as [InsideOutBoard.COLOURS] spells them: red is G there. */
 internal val INSIDE_OUT_COLOURS: Map<Char, Color> = mapOf(
     'B' to Color(0xFF3D8BFF),
-    'G' to Color(0xFF34D66A),
+    'G' to Color(0xFFFF2D3A),
     'O' to Color(0xFFFF8A1F),
     'P' to Color(0xFFFF6FB5),
     'N' to Color(0xFFB0753F),
 )
 
-private val NAMES = mapOf('B' to "Blue", 'G' to "Green", 'O' to "Orange", 'P' to "Pink", 'N' to "Brown")
+private val NAMES = mapOf('B' to "Blue", 'G' to "Red", 'O' to "Orange", 'P' to "Pink", 'N' to "Brown")
 
 private fun colourOf(c: Char): Color = INSIDE_OUT_COLOURS[c] ?: UNSET_BAND
 

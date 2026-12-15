@@ -153,7 +153,7 @@ ever the box. The photo stays on the phone; only the grid is sent. See
 **Inside Out** is a room of eight displays, each framed by five bands of light in the
 players' colours, where only the innermost band still lit can be cleared, by its own colour.
 Nothing is scanned: on the same server, with its lobbies listed apart, the host says how
-many play (two to five: blue, green, orange, pink, brown), each player taps their colour,
+many play (two to five: blue, red, orange, pink, brown), each player taps their colour,
 and anyone taps a display on a map of the room and its bands' colours from the inside out,
 leaving empty the bands the round does not use. Once every display is in, every phone works
 out the quickest way to clear the room, and each player steps through their own route with

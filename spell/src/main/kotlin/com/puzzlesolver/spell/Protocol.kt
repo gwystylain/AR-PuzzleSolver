@@ -966,7 +966,11 @@ object InsideOutBoard {
     const val DISPLAYS = 8
     const val RINGS = 5
 
-    /** Blue, green, orange, pink, brown (N: B is blue): the room's colours, in the order players are added. */
+    /**
+     * Blue, red, orange, pink, brown (N: B is blue): the room's colours, in the order players
+     * are added. Red is G because it was first taken for green; the letter stayed, so that
+     * servers and phones from before the change still agree with those after it.
+     */
     const val COLOURS = "BGOPN"
     const val UNSET = '.'
     const val OFF = '-'

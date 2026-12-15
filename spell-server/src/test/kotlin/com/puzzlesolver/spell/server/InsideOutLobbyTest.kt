@@ -80,7 +80,7 @@ class InsideOutLobbyTest {
     @Test
     fun `a colour not in play is not taken, from a ring or a player`() {
         val (p1, p2) = room()
-        // Two play: blue and green.
+        // Two play: blue and red (G).
         p2.say(ClientMessage.SetRings(1, 2, "BOGNB"))
         assertEquals("B.G.B", p1.state().ioRings[2])
         p2.say(ClientMessage.SetColour(2, "G"))
