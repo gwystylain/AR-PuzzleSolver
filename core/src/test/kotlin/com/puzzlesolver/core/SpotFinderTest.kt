@@ -142,7 +142,8 @@ class SpotFinderTest {
         0.878f to 0.798f,   // a mark on the floor, added
         0.418f to 0.383f,   // a thin cloud, taken away
         0.701f to 0.449f,   // the camera on the tripod, changed
-        null, null, null,   // not told by eye
+        0.837f to 0.045f,   // the right lamp's cord where it crosses the beam, taken away
+        null, null,         // not told by eye
     )
 
     /**
@@ -157,8 +158,67 @@ class SpotFinderTest {
         0.104f to 0.817f,   // the floor lamp's base, taken away
         0.169f to 0.525f,   // the plant pot, turned white
         0.549f to 0.632f,   // a phone on the table, added
-        null, null,         // not told by eye
+        null,               // not told by eye
+        0.837f to 0.040f,   // the right lamp's cord where it crosses the beam, taken away
     )
+
+    /**
+     * The second round of 2026-12-22, the studio again. Photo 3's difference is on a black
+     * case against the bottom edge, which the outlines took for bezel, so it was never
+     * compared; photo 5's is four pixels tall, and bezel at a corner scored more.
+     */
+    private val set10 = listOf(
+        0.876f to 0.428f,   // a jar on the shelf, taken away
+        0.884f to 0.490f,   // a shelf ornament, taken away
+        0.200f to 0.861f,   // the handle of a case on the floor, taken away
+        0.917f to 0.504f,   // a sailboat on the shelf, added
+        0.808f to 0.682f,   // the middle foot of a lamp stand, taken away
+        0.290f to 0.320f,   // a red cloud by the window, taken away; the brighter picture
+        0.711f to 0.359f,   // a helicopter, added
+    )
+
+    /**
+     * The third, two minutes later. Photo 2's difference is in the bottom left corner, where
+     * the bezel hides it from two of the other photos; photo 7's runs in from the top edge,
+     * and was taken for bezel because it is thin.
+     */
+    private val set11 = listOf(
+        0.878f to 0.500f,   // a shelf ornament, taken away
+        0.032f to 0.818f,   // the bar between a stool's legs, taken away
+        0.289f to 0.314f,   // a red cloud by the window, taken away
+        0.068f to 0.350f,   // the picture on the wall, changed
+        0.832f to 0.327f,   // a lamp's bulb, taken away
+        0.868f to 0.816f,   // a mark on the floor, added
+        0.829f to 0.040f,   // the right lamp's cord where it crosses the beam, taken away
+    )
+
+    @Test
+    fun `finds differences on dark things at the edge and a few pixels across`() {
+        check(SpotFixture.set("set10"), set10)
+    }
+
+    @Test
+    fun `finds differences the bezel hides from some photos or that run in from the edge`() {
+        check(SpotFixture.set("set11"), set11)
+    }
+
+    @Test
+    fun `what is screen does not depend on what is drawn there`() {
+        // Set 10's third photo: the case, the sideboard and the stool are as dark as the
+        // bezel, and each lies against an edge. The corners are cut off and stay out.
+        val screen = ScreenLocator().locate(SpotFixture.set("set10")[2].luma())!!
+        fun at(u: Float, v: Float): Boolean {
+            val c = screen.corners
+            fun mix(axis: Int) = (c[axis] * (1 - u) + c[2 + axis] * u) * (1 - v) + (c[6 + axis] * (1 - u) + c[4 + axis] * u) * v
+            return screen.contains(mix(0).toDouble(), mix(1).toDouble())
+        }
+        for ((u, v) in listOf(0.18f to 0.95f, 0.98f to 0.65f, 0.03f to 0.78f, 0.80f to 0.97f, 0.5f to 0.01f)) {
+            assertTrue("$u,$v is screen", at(u, v))
+        }
+        for ((u, v) in listOf(0.03f to 0.03f, 0.97f to 0.03f, 0.03f to 0.97f, 0.97f to 0.97f, -0.02f to 0.5f, 0.5f to 1.03f)) {
+            assertTrue("$u,$v is not screen", !at(u, v))
+        }
+    }
 
     @Test
     fun `finds the moon at the top edge and the rest of a seven photo round`() {
@@ -172,12 +232,12 @@ class SpotFinderTest {
 
     @Test
     fun `finds the difference in a photo taken at another exposure`() {
-        check(SpotFixture.set("set8"), set8, unknown = setOf(4, 5, 6))
+        check(SpotFixture.set("set8"), set8, unknown = setOf(5, 6))
     }
 
     @Test
     fun `finds the differences in a round whose every outline went round the neon`() {
-        check(SpotFixture.set("set9"), set9, unknown = setOf(5, 6))
+        check(SpotFixture.set("set9"), set9, unknown = setOf(5))
     }
 
     @Test
@@ -186,11 +246,14 @@ class SpotFinderTest {
         // bezel glowed just over the flood's level all round. The other two are first
         // photos of rounds that day with the screen small and low in the frame, where the
         // flood's seeds reached the neon itself. Every one was outlined round the neon,
-        // 100 to 170 pixels out on each side.
+        // 100 to 170 pixels out on each side. The last two are from a round on 2026-12-22 whose
+        // bezel glowed at up to a quarter of the picture's brightness.
         val cases = listOf(
             "set9/1.jpg" to floatArrayOf(216f, 769f, 783f, 768f, 776f, 1069f, 236f, 1094f),
             "neon/round2-1.jpg" to floatArrayOf(169f, 699f, 873f, 693f, 853f, 1086f, 188f, 1090f),
             "neon/round4-1.jpg" to floatArrayOf(244f, 693f, 882f, 678f, 868f, 1037f, 261f, 1037f),
+            "neon/coast-1.jpg" to floatArrayOf(221f, 803f, 809f, 796f, 806f, 1117f, 232f, 1133f),
+            "neon/coast-3.jpg" to floatArrayOf(214f, 845f, 818f, 856f, 794f, 1182f, 217f, 1179f),
         )
         val locator = ScreenLocator()
         for ((name, want) in cases) {
@@ -224,7 +287,7 @@ class SpotFinderTest {
     @Test
     fun `tells a picture from the blank screen between pictures`() {
         val locator = ScreenLocator()
-        for (name in listOf("set1", "set2", "set3", "set4", "set5", "set6", "set7", "set8", "set9")) {
+        for (name in listOf("set1", "set2", "set3", "set4", "set5", "set6", "set7", "set8", "set9", "set10", "set11")) {
             for ((i, photo) in SpotFixture.set(name).withIndex()) {
                 val screen = locator.locate(photo.luma())!!
                 val blank = name == "set4" && i == 5
@@ -265,7 +328,7 @@ class SpotFinderTest {
     @Test
     fun `finds the screen in every photo`() {
         val locator = ScreenLocator()
-        for (name in listOf("set1", "set2", "set3", "set4", "set5", "set6", "set7", "set8", "set9")) {
+        for (name in listOf("set1", "set2", "set3", "set4", "set5", "set6", "set7", "set8", "set9", "set10", "set11")) {
             for ((i, photo) in SpotFixture.set(name).withIndex()) {
                 val screen = locator.locate(photo.luma())
                 assertNotNull("$name photo ${i + 1}: ${locator.lastFailure}", screen)

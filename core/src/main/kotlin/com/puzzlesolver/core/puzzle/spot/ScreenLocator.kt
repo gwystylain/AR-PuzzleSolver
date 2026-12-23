@@ -27,8 +27,8 @@ import kotlin.math.min
  *  3a. **Unless it got into the neon anyway.** Seeds landing on the neon round a small or
  *     off-centre screen, or a bezel glowing just over the level, join the neon on without
  *     the flood reaching the frame's edge. So it is flooded again from the very middle, and
- *     failing that once higher; if that sits well inside the first outline on all four
- *     sides, the first was the neon's.
+ *     failing that once and then twice higher; if that sits well inside the first outline on
+ *     all four sides, with something as bright left between the two, the first was the neon's.
  *  4. **Each side is voted for.** Every row gives a left and right extent and every column
  *     a top and bottom one. Each set is put to a Hough-style vote over lines within 19
  *     degrees of the axis, which is what keeps out the cut corners: a chamfer is a line
@@ -43,6 +43,11 @@ import kotlin.math.min
  * the bezel stands proud of the screen, so its edge moves against the picture between
  * two photos taken from different places, and no outline could be better than that.
  *
+ * What is screen and what is bezel comes from those four sides and the known shape of the
+ * cut corners ([Screen.contains]), never from which pixels were bright: dark art against the
+ * edge falls under the level, all the more once the neon has pushed it up, and on 2026-12-22
+ * a black case, a stool and a sideboard were taken for bezel and never compared.
+ *
  * Works on any [GrayImage], upright or not: in the live preview it runs on the camera
  * buffer as delivered, sideways, and a rectangle sideways is still a rectangle.
  */
@@ -52,20 +57,44 @@ class ScreenLocator {
     class Screen(
         /** Corners of the screen's rectangle: top-left, top-right, bottom-right, bottom-left, as x, y pairs. */
         @JvmField val corners: FloatArray,
-        /** The screen's own pixels, holes filled, at 1/[step] resolution. */
-        @JvmField val mask: BooleanArray,
-        @JvmField val maskWidth: Int,
-        @JvmField val maskHeight: Int,
-        @JvmField val step: Int,
         /** Median luma at the middle of the screen. */
         @JvmField val level: Int,
     ) {
-        /** Whether an image pixel is on the screen itself, chamfers excluded. */
+        /**
+         * The octagon, as x, y pairs in order round it: each corner of the rectangle replaced
+         * by the two points where its cut meets the sides.
+         */
+        private val outline: DoubleArray = DoubleArray(16).also { o ->
+            // The sides come in either order when the image is sideways, so the cut is a
+            // fraction of whichever pair is the longer and whichever the shorter.
+            val wide = aspect >= 1.0
+            val alongX = if (wide) CUT_LONG else CUT_SHORT
+            val alongY = if (wide) CUT_SHORT else CUT_LONG
+            for (i in 0 until 4) {
+                val before = (i + 3) % 4
+                val after = (i + 1) % 4
+                // Corners 0 and 2 are reached along a vertical side and left along a
+                // horizontal one; 1 and 3 the other way about.
+                val cutIn = if (i % 2 == 0) alongY else alongX
+                val cutOut = if (i % 2 == 0) alongX else alongY
+                for (axis in 0..1) {
+                    val c = corners[i * 2 + axis].toDouble()
+                    o[i * 4 + axis] = c + (corners[before * 2 + axis] - c) * cutIn
+                    o[i * 4 + 2 + axis] = c + (corners[after * 2 + axis] - c) * cutOut
+                }
+            }
+        }
+
+        /** Whether an image pixel is on the screen itself, its cut corners excluded. */
         fun contains(x: Double, y: Double): Boolean {
-            val mx = (x / step).toInt()
-            val my = (y / step).toInt()
-            if (mx < 0 || my < 0 || mx >= maskWidth || my >= maskHeight) return false
-            return mask[my * maskWidth + mx]
+            for (i in 0 until 8) {
+                val j = (i + 1) % 8
+                val ax = outline[i * 2]
+                val ay = outline[i * 2 + 1]
+                val cross = (outline[j * 2] - ax) * (y - ay) - (outline[j * 2 + 1] - ay) * (x - ax)
+                if (cross < 0) return false
+            }
+            return true
         }
 
         /** Area of the corner quadrilateral, in image pixels. */
@@ -156,21 +185,26 @@ class ScreenLocator {
         // level all the way along. Then the outline is the neon's, the picture a third of
         // what is compared and the neon's parallax boxed as differences -- every photo of
         // one round on 2026-11-24, the first photo of three others. Flooding again from the
-        // very middle, at the same level and then once higher, leaves the screen on its own.
+        // very middle, at the same level and then higher, leaves the screen on its own: once
+        // higher did for those, and twice was needed for four photos of a round on
+        // 2026-12-22, where the bezel glowed at a fifth of the picture's brightness.
         // The sign it was the neon is that what is left sits inside the first outline on all
-        // four sides; dark art along an edge -- a hill, a trunk -- moves one side at most.
+        // four sides; dark art along an edge -- a hill, a trunk -- moves one side at most. And
+        // the neon is still there, as bright as the level, in what was left out; a picture
+        // merely dark all round its edge leaves nothing bright behind.
         val outer = extent.copyOf()
         inside.copyInto(saved, 0, 0, n)
         var ring = false
-        for (attempt in 0..1) {
-            val again = if (attempt == 0) threshold else threshold * LEAK_RAISE
+        var again = threshold
+        for (attempt in 0..RING_RAISES) {
+            if (attempt > 0) again *= LEAK_RAISE
             for (i in 0 until n) bright[i] = (small.data[i].toInt() and 0xFF) >= again
             val reachX = max(1, sw / MIDDLE_SEED)
             val reachY = max(1, sh / MIDDLE_SEED)
             if (floodFromCentre(sw, sh, cx, cy, reachX, reachY) != 0) continue
             fillHoles(sw, sh)
             measure(sw, sh)
-            if (within(outer, n)) {
+            if (within(outer, n) && brightLeftOut(again, n) >= extent[4] * RING_BRIGHT) {
                 ring = true
                 threshold = again
                 break
@@ -256,7 +290,7 @@ class ScreenLocator {
         }
 
         lastFailure = ""
-        return Screen(corners, inside.copyOf(n), sw, sh, step, level)
+        return Screen(corners, level)
     }
 
     private fun fail(why: String): Screen? {
@@ -356,6 +390,13 @@ class ScreenLocator {
         return extent[4] >= n * MIN_AREA_FRACTION &&
             extent[0] - outer[0] >= w * RING_INSET && outer[1] - extent[1] >= w * RING_INSET &&
             extent[2] - outer[2] >= h * RING_INSET && outer[3] - extent[3] >= h * RING_INSET
+    }
+
+    /** How many pixels at [level] or more were in the first outline, [saved], and are not in [inside]. */
+    private fun brightLeftOut(level: Float, n: Int): Int {
+        var count = 0
+        for (i in 0 until n) if (saved[i] && !inside[i] && (small.data[i].toInt() and 0xFF) >= level) count++
+        return count
     }
 
     private fun push(i: Int, tail: Int, allowed: BooleanArray, seen: BooleanArray): Int {
@@ -558,6 +599,14 @@ class ScreenLocator {
     }
 
     private companion object {
+        /**
+         * How much of the screen's long and short sides its cut corners take, at each end.
+         * The same screen every time: measured on the straightened photos of nine rounds,
+         * 11 to 14% of the width and 17 to 21% of the height.
+         */
+        const val CUT_LONG = 0.125
+        const val CUT_SHORT = 0.185
+
         /** The decimated frame's long side, roughly. 1920 goes down by four. */
         const val WORKING_SIDE = 480
 
@@ -580,6 +629,12 @@ class ScreenLocator {
          * 22% a side; dark art along an edge takes 2% or less off the others.
          */
         const val RING_INSET = 0.03
+
+        /** Times the level is raised looking for the screen inside the neon. */
+        const val RING_RAISES = 2
+
+        /** The neon left out must be at least this much of the screen's own area. */
+        const val RING_BRIGHT = 0.05
 
         /** Seeds for flooding again from the very middle reach 1/40 of the frame out. */
         const val MIDDLE_SEED = 40

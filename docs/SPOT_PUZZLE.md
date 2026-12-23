@@ -29,7 +29,7 @@ photo was taken, that photo waits for the meter to settle, up to three and a hal
 until it has, the screen says "Screen in view · setting the exposure", and it is worth
 waiting for that to go before starting.
 
-After the seventh the photos are compared, which takes a second or two, and the answer
+After the seventh the photos are compared, which takes a few seconds, and the answer
 replaces the camera: every photo, straightened, with a magenta box round what differs.
 Tap one to see it at full width. Every picture the room shows has exactly one difference,
 so every photo gets exactly one box -- the strongest thing the comparison found. A weak
@@ -109,8 +109,10 @@ would come up as a difference. In order (`core/.../puzzle/spot/`):
    level all the way round. Then the outline is the neon's, the picture is a third of what
    is compared, and the neon's parallax is boxed as differences -- in every photo of one
    round on 2026-11-24. So it floods again from the very middle, at the same level and then
-   once higher, and if that sits well inside the first outline on all four sides (3% or
-   more), the first was the neon's. Dark art along an edge moves one side, not four.
+   once and twice higher, and if that sits well inside the first outline on all four sides
+   (3% or more) and has left something as bright behind, the first was the neon's. Dark art
+   along an edge moves one side, not four. Once higher was not enough for four photos on
+   2026-12-22, whose bezel glowed at up to a quarter of the picture's brightness.
 2. **Fit its four sides.** The screen is an octagon, a rectangle with its corners cut off,
    and its short sides are barely half its height. A least-squares line through a side and
    both chamfers tilts towards the chamfers, by a dozen pixels at the corners on the first
@@ -118,6 +120,11 @@ would come up as a difference. In order (`core/.../puzzle/spot/`):
    instead, which a 45-degree chamfer cannot win, then refined where the full-resolution
    frame crosses the level. The four lines meet at the rectangle the screen would be
    without its cut corners, and every photo is straightened to that rectangle, 640 pixels wide.
+   What is screen is then those four sides less the corners, which are always cut the same:
+   an eighth of the width by a little under a fifth of the height. It is never which pixels
+   were bright enough. That was the rule until 2026-12-22, and anything dark against the edge
+   -- a case on the floor, a sideboard, a stool -- was left out as bezel, the more so once
+   the neon had pushed the level up.
 3. **Line the pictures up on their content,** trusting each outline only to be roughly
    the right way up. That distrust was learned on the phone. The bezel stands proud of the
    screen, so its edge slides against the picture between photos taken from different
@@ -151,6 +158,15 @@ would come up as a difference. In order (`core/.../puzzle/spot/`):
      median for the others.
 4. **Even out the exposure,** per colour channel, as a gain and offset fitted to the
    median, again with outliers trimmed, because the outliers are the difference.
+   Then **find where the bezel starts in each photo** (`ScreenEdges`). It stands proud, so it
+   hides a different sliver of the picture from each place. With the photos lined up, what
+   the picture looks like near the edge is known from whichever photo shows most of it, so
+   each of the eight edges is the line where this photo stops matching that and turns as dark
+   as its own bezel, which the corners outside the screen show. Each pixel is compared in
+   every photo that shows it, as long as three do, and the median there is of those photos
+   alone. Until 2026-12-22 a pixel had to be screen in all seven, and 2% more was taken off all
+   round: a quarter of the rectangle was never looked at, and two of that day's four misses
+   were in it.
 5. **Compare** each photo with the median: the summed absolute difference of the three
    channels, against the best-matching median pixel within two pixels, and the median
    against the best-matching photo pixel within two, whichever is larger. The allowance
@@ -158,8 +174,10 @@ would come up as a difference. In order (`core/.../puzzle/spot/`):
    thing taken away, because the photo's plain wall finds plain wall a pixel or two from
    the missing detail. That is how a row of five windows, each three pixels wide, vanished
    from a castle, and the photo was taken for the unchanged original in every round that
-   had it. A margin of 2% inside the screen's outline is left out, which is where the
-   bezel's parallax shows.
+   had it. A pixel nearby counts as every value between it and half way to the next, not
+   only its own: where black meets white the next pixel is 60 levels off, and half a pixel of
+   misalignment read as a difference at every such edge. The side of a picture frame scored
+   more that way than the foot missing from a lamp stand.
 6. **Measure how far each photo stands out from the others,** not just from the median:
    its difference less the median of everyone else's difference at the same pixel. A
    difference is in one photo only; what several photos differ at -- edges alignment left
@@ -167,14 +185,15 @@ would come up as a difference. In order (`core/.../puzzle/spot/`):
    It matters most for a photo taken at another exposure: on 2026-11-19 one came back with
    three boxes in a clipped sky and none on the sailboat added to the shelf, which measured
    this way is its strongest thing.
-7. **Box the one difference.** The threshold is the photo's own median plus ten median
+7. **Box the one difference.** The threshold is the photo's own median plus twenty median
    absolute deviations, never below 40. Pieces within a few pixels of each other are
    merged, so a crescent and its star make one. Two kinds of blob are not candidates:
-   - A strip along the edge of the compared area -- mostly within 10 pixels of it, and
-     either 8 pixels thick or less or three times as long as it is thick -- is the bezel
-     seen from a different place in that photo. Only strips: the rule used to drop anything
-     mostly near the edge, and so lost a moon at the top of the screen and a candle at the
-     side.
+   - A strip of bezel the fitted edge left in: touching the edge of the compared area, darker
+     than the picture there, and either running along the edge for three times as far as it
+     reaches in, or reaching in 8 pixels or less and as dark as the bezel. The rule used to
+     drop anything mostly near the edge, and so lost a moon at the top of the screen and a
+     candle at the side; then anything thin near it, and on 2026-12-22 that lost a lamp's
+     missing cord, which runs straight in from the top edge.
    - Anything over 6% of the screen is the whole photo lit differently, not a thing in it.
 
    The strongest candidate is the box. If nothing clears the threshold it is halved, twice,
@@ -207,7 +226,7 @@ white: hence the wait for a change to land before a photo is taken.
 
 ## Tested against
 
-Nine rounds, hand-held, each framed a little differently, in
+Eleven rounds, hand-held, each framed a little differently, in
 `core/src/test/resources/spot/`.
 
 - **Set 1**, seven photos of a harbour: a moon added, a cloud taken away, a row of windows
@@ -233,17 +252,21 @@ Nine rounds, hand-held, each framed a little differently, in
   round the neon and four of seven boxes landed on it. Two first photos from that day, of
   rounds where the screen sat small and low in the frame, are in `neon/`, for the
   locator alone.
+- **Sets 10 and 11**, the second and third rounds of 2026-12-22, the studio, with the
+  differences the phone missed: a case's handle, a lamp stand's foot, a stool's bar and a
+  lamp's cord. Two photos of the first round that day, outlined round the neon, are in
+  `neon/` too.
 
 Sets 3 to 5 were outlined partly round the neon until the locator learned to flood again
 from the middle; their compared area is the picture alone now, and the places checked by
 eye are given in that.
 
 Sets 1 and 2 were taken on the phone's camera app and are 720x960 here; Sets 3 to 8 are the
-app's own 1080x1920, at 720x1280. Sets 4 and 5 were taken when the app still took six.
-`SpotFinderTest` runs all nine, plus the two six-photo subsets of the first set: without
+app's own 1080x1920, at 720x1280, and Sets 9 to 11 as taken. Sets 4 and 5 were taken when the app still took six.
+`SpotFinderTest` runs all eleven, plus the two six-photo subsets of the first set: without
 the windows, and without the far photo. Every photo with a picture comes back with exactly
 one box, containing the place it was checked by eye to be where it could be told, and the
-blank screen is left out and says so. A whole round takes about two seconds on a desktop
+blank screen is left out and says so. A whole round takes about three seconds on a desktop
 JVM.
 
 Of the 35 photos taken on 2026-11-19, 26 could be told by eye; the phone found 19 of those
@@ -260,6 +283,15 @@ difference to the answers: the screen had as many pixels either way at the same
 distance, and the same photos turned upright -- or the other rounds turned sideways --
 give the same boxes. It only made the comparison slower, 27 s on the phone against 5 to 8,
 since the straightened screen is 640 wide across its short side then.
+
+Of the 28 photos taken on 2026-12-22, the phone had 24 right. All four it missed had their
+difference on something dark at the edge, hidden there in some photos, thin and running in
+from the edge, or a few pixels across; the comparison as it is now finds all 28. It also
+finds seven in earlier rounds that had been missed: a bear at the left edge and a rock at the
+bottom in the rounds of 2026-11-19, the same lamp's cord twice, and a bulb, a bottle and a bush
+on 2026-11-24. What is still weakest is a photo of the room's brighter picture in a round
+held too bright: the sixth of that day's second round is found, but a threshold a little
+either way loses it.
 
 ## Replaying a round
 

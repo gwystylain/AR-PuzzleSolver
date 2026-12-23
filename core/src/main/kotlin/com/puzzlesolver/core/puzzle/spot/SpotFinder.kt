@@ -35,16 +35,17 @@ import kotlin.math.sqrt
  *  3. **Even out the exposure**, per colour channel, as a gain and offset fitted to the
  *     median with outliers trimmed. The camera's exposure can move between photos and
  *     the photos are taken a few seconds apart by someone who has just pressed a button.
- *  4. **Compare**: each photo against the median of all of them, pixel by pixel, taking
+ *  4. **Find where the bezel starts** in each photo ([ScreenEdges]), which is a different
+ *     place in each, so that every photo is compared everywhere it shows the picture.
+ *  5. **Compare**: each photo against the median of those that show each pixel, taking
  *     the best match within two pixels so that what alignment left behind is forgiven --
  *     both ways round, so that a small thing taken away is not forgiven with it.
- *  5. **Box** what is left: everything well above the photo's own noise, pieces within a
- *     few pixels of each other merged, the strongest kept, and any others kept only if
- *     they are a good fraction as strong.
+ *  6. **Box** what is left: everything well above the photo's own noise, pieces within a
+ *     few pixels of each other merged, and the strongest kept.
  *
- * Measured on four rounds -- two shot in the room on the phone's camera app, two taken
- * with this app off a monitor -- every photo comes back with exactly one box, on the
- * thing that changed, down to a row of windows three pixels wide.
+ * Measured on eleven rounds, nearly all shot in the room: every photo comes back with
+ * exactly one box, on the thing that changed wherever that could be told by eye, down to
+ * a lamp stand's foot four pixels tall. See docs/SPOT_PUZZLE.md.
  */
 class SpotFinder(
     private val locator: ScreenLocator = ScreenLocator(),
@@ -158,17 +159,37 @@ class SpotFinder(
         val unlined = candidates - aligned.toSet()
         for (k in unlined) log("photo ${k + 1}: would not line up (${alignment.agreed[k] ?: 0} patches agree); left out")
 
-        // Final images, and the part of the rectangle that is screen in every photo, pulled
-        // in from its edge: the bezel's parallax lives there.
+        // Final images, evened out over what the outlines agree is well inside the screen.
         val n = w * h
         val planes = HashMap<Int, Array<FloatArray>>()
-        val mask = BooleanArray(n) { true }
-        for (k in aligned) {
+        val outlined = aligned.map { k ->
             planes[k] = warpRgb(photos[k], homs[k]!!, w, h)
-            andScreenMask(mask, located[k]!!, homs[k]!!, w, h)
+            val own = BooleanArray(n) { true }
+            andScreenMask(own, located[k]!!, homs[k]!!, w, h)
+            own
         }
-        erode(mask, w, h, (w * MARGIN_FRACTION).roundToInt())
-        if (mask.count { it } < n * MIN_MASK_FRACTION) {
+        val inside = BooleanArray(n) { p -> outlined.all { it[p] } }
+        erode(inside, w, h, (w * INSIDE_FRACTION).roundToInt())
+        val stacks = aligned.map { planes.getValue(it) }
+        val median0 = Array(3) { c -> medianOf(stacks.map { it[c] }, n, outlined) }
+        for (p in stacks) for (c in 0 until 3) normalise(p[c], median0[c], inside, w, h)
+        for (p in stacks) for (c in 0 until 3) boxBlur(p[c], w, h)
+
+        // For each photo, the part of the rectangle it is compared in: what is screen in it,
+        // wherever enough of the others show screen too. Not what is screen in all of them:
+        // the bezel stands proud and hides a different sliver of the picture from each
+        // place, and one photo's sliver used to take that part from every photo.
+        val diffs = Array(aligned.size) { FloatArray(n) }
+        val edges = ScreenEdges(w, h)
+        val visible = Array(aligned.size) { BooleanArray(0) }
+        val fullest = Spread(brightest(stacks, n), w, h)
+        inParallel(aligned.size) { i ->
+            difference(Spread(stacks[i], w, h), fullest, edges.band, w, h, diffs[i])
+            visible[i] = edges.fit(stacks[i], diffs[i])
+        }
+        val shared = BooleanArray(n) { p -> visible.count { it[p] } >= MIN_PHOTOS }
+        val masks = visible.map { own -> BooleanArray(n) { own[it] && shared[it] } }
+        if (masks.any { mask -> mask.count { it } < n * MIN_MASK_FRACTION }) {
             return Result(
                 photos = (0 until count).map { k ->
                     when {
@@ -181,23 +202,18 @@ class SpotFinder(
             )
         }
 
-        val stacks = aligned.map { planes.getValue(it) }
-        val median0 = Array(3) { c -> medianOf(stacks.map { it[c] }, n) }
-        for (p in stacks) for (c in 0 until 3) normalise(p[c], median0[c], mask, w, h)
-        for (p in stacks) for (c in 0 until 3) boxBlur(p[c], w, h)
-        val median = Array(3) { c -> medianOf(stacks.map { it[c] }, n) }
+        val median = Array(3) { c -> medianOf(stacks.map { it[c] }, n, masks) }
 
         // Every photo's difference from the median first: each is then measured against
         // what the others show at the same place. See [uniqueness].
-        val diffs = Array(aligned.size) { FloatArray(n) }
-        val back = FloatArray(n)
-        for (i in aligned.indices) difference(stacks[i], median, mask, w, h, diffs[i], back)
+        val original = Spread(median, w, h)
+        inParallel(aligned.size) { i -> difference(Spread(stacks[i], w, h), original, masks[i], w, h, diffs[i]) }
         val differences = HashMap<Int, List<Difference>>()
         val unique = FloatArray(n)
         for ((i, k) in aligned.withIndex()) {
-            inspect?.invoke(k, stacks[i], diffs[i], mask, w, h)
-            uniqueness(diffs, i, mask, unique)
-            val best = strongest(unique, mask, w, h)
+            inspect?.invoke(k, stacks[i], diffs[i], masks[i], w, h)
+            uniqueness(diffs, i, masks, unique)
+            val best = strongest(unique, stacks[i], median, masks[i], w, h)
             if (best != null) {
                 log("photo ${k + 1}: [%.3f,%.3f - %.3f,%.3f] %.0f%s".format(
                     best.left, best.top, best.right, best.bottom, best.score, if (best.faint) " faint" else ""))
@@ -815,20 +831,30 @@ class SpotFinder(
      * photo came back as unchanged -- in all three rounds that had it. Matching each median
      * pixel to the best photo pixel near it catches exactly that, so the difference at a
      * pixel is the larger of the two. An edge both have is still forgiven either way.
+     *
+     * A pixel nearby counts as every value between it and half way to the next one. Shifts
+     * of whole pixels are not enough on their own: where black meets white one pixel to the
+     * next is 60 levels in each channel, so two photos half a pixel apart differ there by
+     * 100 at every shift. On 2026-12-22 the side of a picture frame, half a pixel out, scored
+     * more than the foot missing from a lamp stand.
      */
     private fun difference(
-        photo: Array<FloatArray>,
-        median: Array<FloatArray>,
+        photo: Spread,
+        median: Spread,
         mask: BooleanArray,
         w: Int,
         h: Int,
         out: FloatArray,
-        back: FloatArray,
     ) {
+        val back = FloatArray(out.size)
         java.util.Arrays.fill(out, Float.MAX_VALUE)
         java.util.Arrays.fill(back, Float.MAX_VALUE)
-        val (pr, pg, pb) = photo
-        val (mr, mg, mb) = median
+        val (pr, pg, pb) = photo.planes
+        val (mr, mg, mb) = median.planes
+        val (prLow, pgLow, pbLow) = photo.low
+        val (prHigh, pgHigh, pbHigh) = photo.high
+        val (mrLow, mgLow, mbLow) = median.low
+        val (mrHigh, mgHigh, mbHigh) = median.high
         for (dy in -SHIFT_TOLERANCE..SHIFT_TOLERANCE) {
             for (dx in -SHIFT_TOLERANCE..SHIFT_TOLERANCE) {
                 for (y in 0 until h) {
@@ -839,9 +865,9 @@ class SpotFinder(
                         val j = sy * w + (x + dx).coerceIn(0, w - 1)
                         // The photo pixel against a median pixel nearby, and the median
                         // pixel against a photo pixel nearby.
-                        val d = abs(pr[i] - mr[j]) + abs(pg[i] - mg[j]) + abs(pb[i] - mb[j])
+                        val d = beyond(pr[i], mrLow[j], mrHigh[j]) + beyond(pg[i], mgLow[j], mgHigh[j]) + beyond(pb[i], mbLow[j], mbHigh[j])
                         if (d < out[i]) out[i] = d
-                        val e = abs(pr[j] - mr[i]) + abs(pg[j] - mg[i]) + abs(pb[j] - mb[i])
+                        val e = beyond(mr[i], prLow[j], prHigh[j]) + beyond(mg[i], pgLow[j], pgHigh[j]) + beyond(mb[i], pbLow[j], pbHigh[j])
                         if (e < back[i]) back[i] = e
                     }
                 }
@@ -850,9 +876,65 @@ class SpotFinder(
         for (i in out.indices) out[i] = if (mask[i]) max(out[i], back[i]) else 0f
     }
 
+    /** An image as red, green and blue, with the least and greatest of each half a pixel round every pixel. */
+    private inner class Spread(val planes: Array<FloatArray>, w: Int, h: Int) {
+        val low = Array(3) { reach(planes[it], w, h, -1f) }
+        val high = Array(3) { reach(planes[it], w, h, 1f) }
+    }
+
+    /**
+     * Runs [work] for 0 until [count], [WORKERS] at a time, and returns when all are done.
+     * Not all at once: each photo compared takes some seven planes while it is, and a round
+     * taken with the phone on its side has planes three times the size.
+     */
+    private fun inParallel(count: Int, work: (Int) -> Unit) {
+        val next = java.util.concurrent.atomic.AtomicInteger()
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val workers = List(min(WORKERS, count)) {
+            kotlin.concurrent.thread(name = "spot-compare") {
+                try {
+                    while (failure.get() == null) {
+                        val i = next.getAndIncrement()
+                        if (i >= count) break
+                        work(i)
+                    }
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                }
+            }
+        }
+        workers.forEach { it.join() }
+        failure.get()?.let { throw it }
+    }
+
+    /** How far [v] is outside [low]..[high]. */
+    private fun beyond(v: Float, low: Float, high: Float): Float = if (v < low) low - v else if (v > high) v - high else 0f
+
+    /**
+     * The least ([sign] -1) or greatest (1) value [plane] takes between each pixel and half
+     * way to its four neighbours.
+     */
+    private fun reach(plane: FloatArray, w: Int, h: Int, sign: Float): FloatArray {
+        val out = FloatArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val i = y * w + x
+                val v = plane[i]
+                var most = 0f
+                if (x > 0) most = max(most, sign * (plane[i - 1] - v))
+                if (x < w - 1) most = max(most, sign * (plane[i + 1] - v))
+                if (y > 0) most = max(most, sign * (plane[i - w] - v))
+                if (y < h - 1) most = max(most, sign * (plane[i + w] - v))
+                out[i] = v + sign * most / 2
+            }
+        }
+        return out
+    }
+
     /**
      * How far photo [index] stands out at each pixel beyond the typical other photo there:
      * its difference from the median less the median of everyone else's, never below zero.
+     * Everyone else who can see that pixel, that is.
      *
      * A difference is in one photo and nowhere else. What several photos differ at -- the
      * edges alignment leaves a pixel out, glare on part of the screen, a stretch of sky the
@@ -861,7 +943,8 @@ class SpotFinder(
      * 2026-11-19 one came back with three boxes in a clipped sky and none on the sailboat
      * that had been added to the shelf, which measured this way is its strongest thing.
      */
-    private fun uniqueness(diffs: Array<FloatArray>, index: Int, mask: BooleanArray, out: FloatArray) {
+    private fun uniqueness(diffs: Array<FloatArray>, index: Int, masks: List<BooleanArray>, out: FloatArray) {
+        val mask = masks[index]
         val others = FloatArray(diffs.size - 1)
         for (p in out.indices) {
             if (!mask[p]) {
@@ -869,9 +952,10 @@ class SpotFinder(
                 continue
             }
             var j = 0
-            for (q in diffs.indices) if (q != index) others[j++] = diffs[q][p]
+            for (q in diffs.indices) if (q != index && masks[q][p]) others[j++] = diffs[q][p]
             // Insertion sort; a handful of values.
-            for (a in 1 until others.size) {
+            val m = j
+            for (a in 1 until m) {
                 val v = others[a]
                 var b = a - 1
                 while (b >= 0 && others[b] > v) {
@@ -880,7 +964,6 @@ class SpotFinder(
                 }
                 others[b + 1] = v
             }
-            val m = others.size
             val typical = if (m % 2 == 1) others[m / 2] else (others[m / 2 - 1] + others[m / 2]) * 0.5f
             out[p] = max(0f, diffs[index][p] - typical)
         }
@@ -890,7 +973,7 @@ class SpotFinder(
      * The one difference in a photo: the strongest compact thing in its [uniqueness] map.
      *
      * Every picture the room shows has exactly one difference, so a photo always gets a
-     * box. The threshold is the photo's own noise -- the median plus ten median absolute
+     * box. The threshold is the photo's own noise -- the median plus twenty median absolute
      * deviations -- but never under [ABSOLUTE_THRESHOLD]; when nothing compact clears it the
      * threshold is halved, twice, and what is found then is marked [Difference.faint].
      * Before 2026-11-19 a photo with nothing over the threshold was reported as the
@@ -898,14 +981,22 @@ class SpotFinder(
      *
      * Not every blob is a candidate:
      *
-     *  - A strip along the edge of the compared area -- thin, or long along the edge -- is
-     *    the bezel's edge, seen from a different place in this photo: parallax, not a
-     *    difference. Only strips, though. The rule used to take anything mostly near the
-     *    edge, and so dropped a moon at the top of the screen and a candle at the side.
+     *  - A strip of bezel that [ScreenEdges] left in: touching the edge of the compared area,
+     *    darker than the picture there, and running along the edge -- or not reaching far in
+     *    from it and as dark as the bezel. How it lies to the edge is what counts, not that
+     *    it is thin: the rule used to take anything thin near the edge, and on 2026-12-22
+     *    took the cord missing from a lamp, which runs straight in from it.
      *  - A blob covering more than [MAX_AREA_FRACTION] of the screen is the whole photo
      *    being lit differently, not a thing in it.
      */
-    private fun strongest(map: FloatArray, mask: BooleanArray, w: Int, h: Int): Difference? {
+    private fun strongest(
+        map: FloatArray,
+        photo: Array<FloatArray>,
+        median: Array<FloatArray>,
+        mask: BooleanArray,
+        w: Int,
+        h: Int,
+    ): Difference? {
         val n = w * h
         val histogram = IntArray(HISTOGRAM_BINS)
         var total = 0
@@ -924,15 +1015,14 @@ class SpotFinder(
         val mad = percentile(deviation, total, 0.5f)
         val threshold = max(ABSOLUTE_THRESHOLD, med + NOISE_DEVIATIONS * mad).toFloat()
 
-        // What is near the edge of the compared area, for telling a difference from the
-        // bezel sliding over the picture.
-        val inner = mask.copyOf()
-        erode(inner, w, h, EDGE_BAND)
+        // How far in from the edge of the compared area each pixel is, for telling a
+        // difference from the bezel sliding over the picture.
+        val depth = depths(mask, w, h)
         val maxArea = total * MAX_AREA_FRACTION
 
         var t = threshold
         for (attempt in 0 until THRESHOLD_HALVINGS + 1) {
-            val all = candidates(map, mask, inner, w, h, t)
+            val all = candidates(map, photo, median, mask, depth, w, h, t)
             val best = all.filter { !it.strip && it.area <= maxArea }.maxByOrNull { it.score }
             if (best != null) return best.toDifference(w, h, faint = attempt > 0 || best.score < FAINT_SCORE)
             if (attempt == THRESHOLD_HALVINGS) {
@@ -964,7 +1054,16 @@ class SpotFinder(
     }
 
     /** Everything over [threshold], pieces within a few pixels of each other merged. */
-    private fun candidates(map: FloatArray, mask: BooleanArray, inner: BooleanArray, w: Int, h: Int, threshold: Float): List<Candidate> {
+    private fun candidates(
+        map: FloatArray,
+        photo: Array<FloatArray>,
+        median: Array<FloatArray>,
+        mask: BooleanArray,
+        depth: IntArray,
+        w: Int,
+        h: Int,
+        threshold: Float,
+    ): List<Candidate> {
         val n = w * h
         val core = BooleanArray(n) { mask[it] && map[it] > threshold }
         // Pieces of one thing -- a crescent and its star, the two halves of a sail either
@@ -984,6 +1083,10 @@ class SpotFinder(
             var score = 0.0
             var area = 0
             var nearEdge = 0
+            var shallowest = Int.MAX_VALUE
+            var deepest = 0
+            var photoLight = 0.0
+            var medianLight = 0.0
             var x0 = w
             var y0 = h
             var x1 = -1
@@ -995,7 +1098,11 @@ class SpotFinder(
                 if (core[i]) {
                     score += map[i] - threshold
                     area++
-                    if (!inner[i]) nearEdge++
+                    if (depth[i] <= EDGE_BAND) nearEdge++
+                    shallowest = min(shallowest, depth[i])
+                    deepest = max(deepest, depth[i])
+                    photoLight += photo[0][i] + photo[1][i] + photo[2][i]
+                    medianLight += median[0][i] + median[1][i] + median[2][i]
                     if (x < x0) x0 = x
                     if (x > x1) x1 = x
                     if (y < y0) y0 = y
@@ -1016,12 +1123,40 @@ class SpotFinder(
                 }
             }
             if (x1 < 0) continue
-            val thick = min(x1 - x0 + 1, y1 - y0 + 1)
-            val long = max(x1 - x0 + 1, y1 - y0 + 1)
-            val strip = nearEdge > area * EDGE_FRACTION && (thick <= EDGE_STRIP_WIDTH || long >= thick * EDGE_STRIP_ASPECT)
+            // How far it reaches in from the edge, and how far it runs along it.
+            val across = deepest - shallowest + 1
+            val along = area.toFloat() / across
+            val strip = nearEdge > area * EDGE_FRACTION &&
+                shallowest <= EDGE_TOUCHING &&
+                photoLight < medianLight &&
+                (along >= across * EDGE_STRIP_ASPECT || (across <= EDGE_STRIP_WIDTH && photoLight / (3 * area) < BEZEL_LIGHT))
             found.add(Candidate(score.toFloat(), area, strip, x0, y0, x1, y1))
         }
         return found
+    }
+
+    /** For each pixel of [mask], how many steps it is in from the nearest pixel that is not; zero off it. */
+    private fun depths(mask: BooleanArray, w: Int, h: Int): IntArray {
+        val out = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val i = y * w + x
+                if (!mask[i]) continue
+                val left = if (x > 0) out[i - 1] else 0
+                val up = if (y > 0) out[i - w] else 0
+                out[i] = min(left, up) + 1
+            }
+        }
+        for (y in h - 1 downTo 0) {
+            for (x in w - 1 downTo 0) {
+                val i = y * w + x
+                if (!mask[i]) continue
+                val right = if (x < w - 1) out[i + 1] else 0
+                val down = if (y < h - 1) out[i + w] else 0
+                out[i] = min(out[i], min(right, down) + 1)
+            }
+        }
+        return out
     }
 
     private fun percentile(histogram: IntArray, total: Int, fraction: Float): Int {
@@ -1131,16 +1266,22 @@ class SpotFinder(
         }
     }
 
-    /** Per-pixel median of equally sized planes; the mean of the middle two for an even count. */
-    private fun medianOf(planes: List<FloatArray>, n: Int): FloatArray {
+    /**
+     * Per-pixel median of equally sized planes; the mean of the middle two for an even count.
+     * With [masks], of the planes whose mask is set at that pixel, or of all of them where
+     * none is.
+     */
+    private fun medianOf(planes: List<FloatArray>, n: Int, masks: List<BooleanArray>? = null): FloatArray {
         val out = FloatArray(n)
-        val k = planes.size
-        val v = FloatArray(k)
+        val v = FloatArray(planes.size)
         for (i in 0 until n) {
-            for (j in 0 until k) {
+            val some = masks != null && masks.any { it[i] }
+            var k = 0
+            for (j in planes.indices) {
+                if (some && !masks!![j][i]) continue
                 // Insertion sort; k is a handful.
                 val x = planes[j][i]
-                var p = j - 1
+                var p = k++ - 1
                 while (p >= 0 && v[p] > x) {
                     v[p + 1] = v[p]
                     p--
@@ -1148,6 +1289,20 @@ class SpotFinder(
                 v[p + 1] = x
             }
             out[i] = if (k % 2 == 1) v[k / 2] else (v[k / 2 - 1] + v[k / 2]) * 0.5f
+        }
+        return out
+    }
+
+    /**
+     * Each pixel from whichever photo is brightest there: round the edge, the one that shows
+     * picture if any does, since the bezel is as dark as anything in it. The median is bezel
+     * wherever most of the photos have bezel.
+     */
+    private fun brightest(stacks: List<Array<FloatArray>>, n: Int): Array<FloatArray> {
+        val out = Array(3) { FloatArray(n) }
+        for (i in 0 until n) {
+            val from = stacks.maxBy { it[0][i] + it[1][i] + it[2][i] }
+            for (c in 0 until 3) out[c][i] = from[c][i]
         }
         return out
     }
@@ -1297,8 +1452,8 @@ class SpotFinder(
         const val NOTE_BLANK = "no picture on the screen"
         const val NOTE_UNLINED = "could not line this one up with the others"
 
-        /** How far in from the screen's outline comparison starts, as a fraction of the width. */
-        private const val MARGIN_FRACTION = 0.022
+        /** How far in from the outlines the photos are evened out, as a fraction of the width. */
+        private const val INSIDE_FRACTION = 0.03
 
         /** The common screen must be at least this much of the rectangle. */
         private const val MIN_MASK_FRACTION = 0.3
@@ -1308,6 +1463,9 @@ class SpotFinder(
         /** Misalignment forgiven when comparing, in pixels either way. */
         private const val SHIFT_TOLERANCE = 2
 
+        /** Photos compared at once. */
+        private const val WORKERS = 3
+
         /** Summed over three channels, so 0..765. */
         private const val HISTOGRAM_BINS = 766
         /**
@@ -1315,7 +1473,7 @@ class SpotFinder(
          * photo's at the same place, so lower than the plain difference's 80 it replaced.
          */
         private const val ABSOLUTE_THRESHOLD = 40
-        private const val NOISE_DEVIATIONS = 10
+        private const val NOISE_DEVIATIONS = 20
 
         /** Times the threshold is halved looking for something compact, before giving up. */
         private const val THRESHOLD_HALVINGS = 2
@@ -1334,6 +1492,12 @@ class SpotFinder(
         /** Width of the band along the compared area's edge, in pixels, and how much of a difference may lie in it. */
         private const val EDGE_BAND = 10
         private const val EDGE_FRACTION = 0.6
+
+        /** The bezel comes in from the edge, so a strip of it starts within this many pixels of it. */
+        private const val EDGE_TOUCHING = 2
+
+        /** Mean of the three channels under which a pixel can be bezel; the darkest art is about as dark. */
+        private const val BEZEL_LIGHT = 50f
 
         /** Pieces closer than about twice this, in pixels, are one difference. */
         private const val MERGE_DISTANCE = 3
