@@ -573,7 +573,7 @@ enum class GameMode {
 
     /**
      * The room of ringed displays: anyone sets each display's bands from the players' colours,
-     * and every phone shows who hits which display when, inner bands first. Listed apart. See
+     * and every phone shows who hits which display when, outer bands first. Listed apart. See
      * [InsideOutBoard].
      */
     @SerialName("inside_out")
@@ -967,11 +967,11 @@ object InsideOutBoard {
     const val RINGS = 5
 
     /**
-     * Blue, red, orange, pink, brown (N: B is blue): the room's colours, in the order players
-     * are added. Red is G because it was first taken for green; the letter stayed, so that
-     * servers and phones from before the change still agree with those after it.
+     * Blue, orange, pink, red, brown (N: B is blue): the room's colours, in the order players
+     * are added -- two play blue and orange, three add pink. Red is G because it was first
+     * taken for green. The server goes by this order too, so it and the phones must match.
      */
-    const val COLOURS = "BGOPN"
+    const val COLOURS = "BOPGN"
     const val UNSET = '.'
     const val OFF = '-'
 

@@ -8,15 +8,15 @@ import kotlin.random.Random
  * Who hits which display, and when, so that the room's last band goes dark as soon as it can.
  *
  * Every player is one colour, and every band of that colour is theirs to clear -- but only once
- * every band inside it is gone. So a display is a stack, innermost band on top, and the room is
- * a set of stacks the players unpick together: red cannot touch a display whose inner band
+ * every band outside it is gone. So a display is a stack, outermost band on top, and the room is
+ * a set of stacks the players unpick together: red cannot touch a display whose outer band
  * is blue until blue has been, and blue should go there first if red is waiting on it.
  *
  * A player's bands of one colour that lie next to each other on a display are hit together,
  * one after the other, as one [Visit]: walking away between them only delays the bands
- * outside. (Dark bands -- [OFF] -- are skipped, so two of a colour either side of one are next
+ * inside. (Dark bands -- [OFF] -- are skipped, so two of a colour either side of one are next
  * to each other too.) Then a plan is, for each player, the order of their visits; each visit
- * starts as soon as its player has walked there and the band inside it has gone. The plan
+ * starts as soon as its player has walked there and the band outside it has gone. The plan
  * makes the time until the last visit ends as short as possible -- the room is cleared when
  * every band is -- and, of plans as quick, the one with the least walking in all.
  *
@@ -107,9 +107,10 @@ class InsideOutPlanner(
             val jobs = ArrayList<Job>()
             var run = ArrayList<Int>()
             var colour = OFF
-            bands.forEachIndexed { i, c ->
+            for (i in bands.indices.reversed()) {
+                val c = bands[i]
                 require(c == OFF || c in 0 until colours) { "display $d band $i is colour $c" }
-                if (c == OFF) return@forEachIndexed
+                if (c == OFF) continue
                 if (c != colour && run.isNotEmpty()) {
                     jobs += Job(d, colour, run.toIntArray())
                     run = ArrayList()
@@ -203,7 +204,7 @@ class InsideOutPlanner(
 
         /**
          * The plan a priority order of the visits gives: over and over, the first visit in
-         * [order] whose band's inside has gone -- one of each display's innermost -- is taken,
+         * [order] whose band's outside has gone -- one of each display's outermost -- is taken,
          * starting as soon as its player has walked there. Every plan the search lists is some
          * order's. Returns the round's end and the walking in all, packed; each visit's times
          * are left in [decodeStart] and [decodeArrive].
@@ -217,7 +218,7 @@ class InsideOutPlanner(
             var finish = 0
             var walking = 0
             repeat(order.size) {
-                // Only each display's innermost visit left can go: the one of those first in the order.
+                // Only each display's outermost visit left can go: the one of those first in the order.
                 var j = -1
                 for (d in 0 until displays) {
                     if (decodeNext[d] == chains[d].size) continue
@@ -245,7 +246,7 @@ class InsideOutPlanner(
 
         /**
          * Simulated annealing over priority orders ([decode]), moving one visit at a time, from
-         * the bands taken inside first. Seeded, and with no floating point that could round
+         * the bands taken outside first. Seeded, and with no floating point that could round
          * differently on another phone, so every phone anneals to the same plan. The best
          * order found becomes the plan the search has to beat.
          */
@@ -504,8 +505,8 @@ class InsideOutPlanner(
 
 /**
  * One player's turn at one display: they walk there, arriving at [arrive], wait if the band
- * inside theirs -- [after]'s -- is still lit, and from [start] hit it [hits] times, clearing
- * [rings] (inner first), until [end]. Times in tenths of a second from the start of the round.
+ * outside theirs -- [after]'s -- is still lit, and from [start] hit it [hits] times, clearing
+ * [rings] (outer first), until [end]. Times in tenths of a second from the start of the round.
  */
 data class Visit(
     val display: Int,
@@ -515,8 +516,8 @@ data class Visit(
     val start: Int,
     val end: Int,
     /**
-     * The colour of the band just inside the first of [rings], another player's, which has to
-     * go first; null for the innermost band.
+     * The colour of the band just outside the first of [rings], another player's, which has to
+     * go first; null for the outermost band.
      */
     val after: Int?,
 ) {

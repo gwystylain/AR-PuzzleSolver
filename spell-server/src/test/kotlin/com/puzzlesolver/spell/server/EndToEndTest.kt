@@ -555,27 +555,27 @@ class EndToEndTest {
 
         b.setInsideOutPlayers(3) // not the host: the phone does not even ask
         a.setInsideOutPlayers(3)
-        // Orange is offered once it is in play; the server would not take it before.
+        // Pink is offered once it is in play; the server would not take it before.
         b.await("three play") { it.room?.ioPlayers == 3 }
-        b.setRings(0, "BBOG-")
-        a.setRings(7, "OOOOO")
-        b.setColour('O')
+        b.setRings(0, "BBPO-")
+        a.setRings(7, "PPPPP")
+        b.setColour('P')
         a.setColour('B')
         for (p in listOf(a, b)) {
             p.await("the room") { st ->
                 st.room?.let { r ->
-                    r.current && r.ioPlayers == 3 && r.ioRings[0] == "BBOG-" && r.ioRings[7] == "OOOOO" &&
-                        r.players.map { it.colour } == listOf("B", "O")
+                    r.current && r.ioPlayers == 3 && r.ioRings[0] == "BBPO-" && r.ioRings[7] == "PPPPP" &&
+                        r.players.map { it.colour } == listOf("B", "P")
                 } == true
             }
         }
-        assertEquals('O', b.state.value.room!!.colour)
+        assertEquals('P', b.state.value.room!!.colour)
 
-        // Two play again: orange goes, with its bands and its player.
+        // Two play again: pink goes, with its bands and its player.
         a.setInsideOutPlayers(2)
         for (p in listOf(a, b)) {
-            p.await("orange gone") { st ->
-                st.room?.let { r -> r.current && r.ioRings[0] == "BB.G-" && r.ioRings[7] == InsideOutBoard.EMPTY } == true
+            p.await("pink gone") { st ->
+                st.room?.let { r -> r.current && r.ioRings[0] == "BB.O-" && r.ioRings[7] == InsideOutBoard.EMPTY } == true
             }
         }
         b.await("no colour") { it.room?.let { r -> r.current && r.colour == null } == true }
@@ -597,11 +597,11 @@ class EndToEndTest {
         b.joinLobby(id)
 
         proxy.freeze()
-        b.setRings(4, "GBGB.")
-        b.setColour('G')
-        b.await("shown here") { it.room?.let { r -> r.ioRings[4] == "GBGB." && r.colour == 'G' } == true }
+        b.setRings(4, "OBOB.")
+        b.setColour('O')
+        b.await("shown here") { it.room?.let { r -> r.ioRings[4] == "OBOB." && r.colour == 'O' } == true }
         a.await("arrived elsewhere", timeoutMillis = 10_000) { st ->
-            st.room?.let { r -> r.ioRings[4] == "GBGB." && r.players.any { it.colour == "G" } } == true
+            st.room?.let { r -> r.ioRings[4] == "OBOB." && r.players.any { it.colour == "O" } } == true
         }
     }
 

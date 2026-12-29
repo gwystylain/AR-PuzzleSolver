@@ -74,6 +74,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.puzzlesolver.app.insideout.InsideOutPlans
+import com.puzzlesolver.app.insideout.InsideOutScanner
 import com.puzzlesolver.core.puzzle.insideout.InsideOutPlan
 import com.puzzlesolver.core.puzzle.insideout.InsideOutRoom
 import com.puzzlesolver.core.puzzle.insideout.Visit
@@ -94,14 +95,15 @@ private const val TAG = "InsideOut"
 
 /**
  * Inside Out: the room's eight displays, each framed by five bands of light in the players'
- * colours, filled in by everyone in the lobby; once every display is in, every phone shows its
- * player what to hit next, inner bands first.
+ * colours, scanned by the host and put right by anyone; once every display is in, every phone
+ * shows its player what to hit next, outer bands first.
  *
  * Spellinator's lobby -- the same server, host and join, seats kept across a dropped link --
  * with a map of the room in place of the letters. The host says how many play, two to five:
- * the colours in play are that many of blue, red, orange, pink and brown, in that order.
- * Each player taps their own colour. Anyone taps a display on the map and taps its bands'
- * colours from the inside out, leaving empty the ones the round does not use. The plan is
+ * the colours in play are that many of blue, orange, pink, red and brown, in that order.
+ * Each player taps their own colour. The host scans the displays with the camera, and each
+ * goes to the lobby as it is read ([InsideOutScanScreen]). Anyone taps a display on the map to
+ * correct its bands, or to fill it in by hand, leaving empty the ones not in use. The plan is
  * worked out on every phone from the board, the same on each, and each player steps through
  * their own route with Back and Next: on the map a light runs round the bands to hit, and a
  * pulsing arrow comes in from the display before. Nothing is spelt out in words.
@@ -111,9 +113,14 @@ fun InsideOutScreen(
     state: SpellState,
     /** The server in use, Spellinator's, or null if none has been set. */
     server: String?,
+    scan: InsideOutScanner.State,
     onHost: () -> Unit,
     onJoin: (String) -> Unit,
     onLeave: () -> Unit,
+    /** Host only: scan the room, these colours being in play. */
+    onScan: (String) -> Unit,
+    onAimScan: (Int) -> Unit,
+    onCloseScan: () -> Unit,
     onSetPlayers: (Int) -> Unit,
     onSetRings: (Int, String) -> Unit,
     onSetColour: (Char?) -> Unit,
@@ -131,13 +138,16 @@ fun InsideOutScreen(
             .navigationBarsPadding(),
     ) {
         val room = state.room
+        val hosting = room?.isHost == true
+        LaunchedEffect(hosting) { if (!hosting) onCloseScan() }
         if (room != null) {
-            RoomView(room, state.link, onLeave, onSetPlayers, onSetRings, onSetColour, onReset)
+            RoomView(room, state.link, onLeave, onScan, onSetPlayers, onSetRings, onSetColour, onReset)
         } else {
             Lobbies(state, server, onHost, onJoin, onEditServer = { editingServer = true })
         }
         NoticeBanner(state.notice, onDismissNotice, Modifier.align(Alignment.TopCenter))
     }
+    if (scan.open) InsideOutScanScreen(scan, onAimScan, onCloseScan)
     if (editingServer) {
         ServerDialog(server, onSetServer, onDone = { editingServer = false })
     }
@@ -176,7 +186,7 @@ private fun Lobbies(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "Everyone fills in the displays' rings; each phone then shows its player what to hit next.",
+            "The host scans the room's displays; each phone then shows its player what to hit next.",
             color = TEXT_DIM,
             fontSize = 13.sp,
         )
@@ -256,8 +266,8 @@ private class Focus(
     companion object {
         /**
          * [route]'s step [step], [route.size] being the end of it. The bands cleared are those
-         * the plan has gone by the time the visit starts -- every band inside the target's own,
-         * so those are always the innermost lit -- or, at the end, by the route's last hit.
+         * the plan has gone by the time the visit starts -- every band outside the target's own,
+         * so those are always the outermost lit -- or, at the end, by the route's last hit.
          */
         fun of(plan: InsideOutPlan, route: List<Visit>, step: Int): Focus {
             val target = route.getOrNull(step)
@@ -277,6 +287,7 @@ private fun RoomView(
     room: Room,
     link: Link,
     onLeave: () -> Unit,
+    onScan: (String) -> Unit,
     onSetPlayers: (Int) -> Unit,
     onSetRings: (Int, String) -> Unit,
     onSetColour: (Char?) -> Unit,
@@ -328,6 +339,8 @@ private fun RoomView(
                         Spacer(Modifier.height(8.dp))
                         Team(room, players, pool, onSetPlayers, onSetColour, onReset)
                         Spacer(Modifier.weight(1f))
+                        if (room.isHost) ScanButton(rings) { onScan(pool) }
+                        Spacer(Modifier.height(8.dp))
                         Steps(planning, rings, mine, route, step, tint) { step = it }
                     }
                 }
@@ -339,6 +352,10 @@ private fun RoomView(
                     Spacer(Modifier.height(6.dp))
                     RoomMap(rings, focus, tint, editing, { editing = it }, Modifier.weight(1f).fillMaxWidth())
                     Spacer(Modifier.height(10.dp))
+                    if (room.isHost) {
+                        ScanButton(rings) { onScan(pool) }
+                        Spacer(Modifier.height(8.dp))
+                    }
                     Steps(planning, rings, mine, route, step, tint) { step = it }
                 }
             }
@@ -767,6 +784,29 @@ private fun DrawScope.arrow(g: MapGeometry, from: Offset, to: Offset, colour: Co
     drawLine(ink, end, end - arrive * head - side * (head * 0.6f), width, StrokeCap.Round)
 }
 
+// --- The scan ------------------------------------------------------------
+
+/** The host's way into the scan: large until the room is in, then a slim way to do it again. */
+@Composable
+private fun ScanButton(rings: List<String>, onScan: () -> Unit) {
+    val done = InsideOutBoard.complete(rings)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(if (done) 38.dp else 60.dp)
+            .background(if (done) KEY else ACCENT, RoundedCornerShape(if (done) 12.dp else 16.dp))
+            .clickable(onClick = onScan),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (done) "Scan again" else "Scan the room",
+            color = if (done) TEXT_DIM else INK,
+            fontWeight = FontWeight.Bold,
+            fontSize = if (done) 14.sp else 18.sp,
+        )
+    }
+}
+
 // --- The route -----------------------------------------------------------
 
 /**
@@ -786,8 +826,7 @@ private fun Steps(
     val note: String? = when {
         planning is Planning.Waiting -> {
             val set = rings.count { InsideOutBoard.isSet(it) }
-            "$set of ${InsideOutBoard.DISPLAYS} displays set. Tap a display, then its rings' colours from the " +
-                "inside out; leave rings the round does not use empty."
+            "$set of ${InsideOutBoard.DISPLAYS} displays set. The host scans them; tap one to fix its rings, or to fill it in by hand."
         }
         planning is Planning.Working -> "Working out the quickest way round…"
         mine == null -> "Tap your colour above to see your route."
@@ -899,7 +938,7 @@ private fun RingEditor(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(InsideOutPlans.WHERE[display], color = TEXT, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Inside first. Leave unused rings empty.", color = TEXT_FAINT, fontSize = 12.sp)
+                    Text("Inner ring on the left. Leave unused rings empty.", color = TEXT_FAINT, fontSize = 12.sp)
                 }
                 BandKey("Done", ACCENT, INK, Modifier.width(84.dp), onPress = onDismiss)
             }

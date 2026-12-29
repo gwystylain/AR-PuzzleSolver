@@ -5,9 +5,10 @@ import kotlin.math.roundToInt
 
 /**
  * The Inside Out room: eight displays round the walls, each framed by bands of light, every
- * band one player's colour. Hitting a display clears its innermost band still lit, and only
- * the player of that band's colour may: a display whose inner band is blue waits for the blue
- * player, however many red bands lie outside it.
+ * band one player's colour. Hitting a display clears its outermost band still lit, and only
+ * the player of that band's colour may: a display whose outer band is blue waits for the blue
+ * player, however many red bands lie inside it. (The user's correction, 2026-12-29: it was
+ * first taken to be the other way about.)
  *
  * The walls, as the user described them on 2026-12-07: one display on the north wall, two on
  * the east, three on the south, two on the west. They are numbered clockwise from the north

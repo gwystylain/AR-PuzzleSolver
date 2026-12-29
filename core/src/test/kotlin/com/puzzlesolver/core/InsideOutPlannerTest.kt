@@ -25,10 +25,10 @@ class InsideOutPlannerTest {
     @Test
     fun `the user's example - blue opens the shared display, green waits on it last`() {
         // Three displays in a row, a hit a second, a second's walk between neighbours.
-        // Display 1 blue/blue, 2 blue inside green, 3 green/green.
+        // Display 1 blue/blue, 2 blue outside green, 3 green/green. Bands are listed inner first.
         val walk = arrayOf(intArrayOf(0, 10, 20), intArrayOf(10, 0, 10), intArrayOf(20, 10, 0))
         val plan = InsideOutPlanner(walk, hit = 10).plan(
-            listOf(listOf(blue, blue), listOf(blue, green), listOf(green, green)),
+            listOf(listOf(blue, blue), listOf(green, blue), listOf(green, green)),
             colours = 2,
         )
         // "blue player hits ring 2 then double hits ring one, green player double hits ring 3
@@ -38,7 +38,7 @@ class InsideOutPlannerTest {
         assertEquals(blue, plan.path(green)[1].after)
         assertEquals(40, plan.finish)
         assertTrue(plan.optimal)
-        assertRulesKept(plan, listOf(listOf(blue, blue), listOf(blue, green), listOf(green, green)), walk, 10)
+        assertRulesKept(plan, listOf(listOf(blue, blue), listOf(green, blue), listOf(green, green)), walk, 10)
     }
 
     @Test
@@ -61,10 +61,10 @@ class InsideOutPlannerTest {
     @Test
     fun `a dark band is skipped, and joins the bands either side of it`() {
         val walk = arrayOf(intArrayOf(0, 10), intArrayOf(10, 0))
-        val rings = listOf(listOf(blue, OFF, blue, green), listOf(green, OFF, OFF, OFF, OFF))
+        val rings = listOf(listOf(green, blue, OFF, blue), listOf(green, OFF, OFF, OFF, OFF))
         val plan = InsideOutPlanner(walk, hit = 10).plan(rings, colours = 2)
-        assertEquals(listOf(0 to listOf(0, 2)), plan.path(blue).map { it.display to it.rings })
-        assertEquals(listOf(1 to listOf(0), 0 to listOf(3)), plan.path(green).map { it.display to it.rings })
+        assertEquals(listOf(0 to listOf(3, 1)), plan.path(blue).map { it.display to it.rings })
+        assertEquals(listOf(1 to listOf(0), 0 to listOf(0)), plan.path(green).map { it.display to it.rings })
         assertRulesKept(plan, rings, walk, 10)
     }
 
@@ -163,7 +163,7 @@ class InsideOutPlannerTest {
             }
             for (d in 0 until displays) {
                 if (next[d] == rings[d].size) continue
-                val c = rings[d][next[d]]
+                val c = rings[d][rings[d].size - 1 - next[d]]
                 val step = if (pos[c] < 0) 0 else walk[pos[c]][d]
                 val start = max(if (pos[c] < 0) 0 else free[c] + step, avail[d])
                 val finish = start + hit
@@ -186,7 +186,7 @@ class InsideOutPlannerTest {
     }
 
     /**
-     * Every lit band cleared once, by its own colour, inside first; nobody in two places at
+     * Every lit band cleared once, by its own colour, outside first; nobody in two places at
      * once or faster than they can walk; the times the plan reports adding up.
      */
     private fun assertRulesKept(plan: InsideOutPlan, rings: List<List<Int>>, walk: Array<IntArray>, hit: Int) {
@@ -202,10 +202,10 @@ class InsideOutPlannerTest {
         for ((d, bands) in rings.withIndex()) {
             val lit = bands.indices.filter { bands[it] != OFF }
             assertEquals(lit.size, lit.count { (d to it) in cleared })
-            // Each band cleared only after the band inside it has gone.
+            // Each band cleared only after the band outside it has gone.
             val visits = plan.visits.filter { it.display == d }.sortedBy { it.start }
             for ((a, b) in visits.zipWithNext()) {
-                assertTrue(a.rings.last() < b.rings.first())
+                assertTrue(a.rings.last() > b.rings.first())
                 assertTrue(b.start >= a.end)
             }
         }

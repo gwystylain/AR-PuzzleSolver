@@ -56,10 +56,10 @@ class InsideOutLobbyTest {
     @Test
     fun `anyone sets any display, and two at once both stand`() {
         val (p1, p2) = room()
-        p2.say(ClientMessage.SetRings(1, 0, "BBG-."))
-        p1.say(ClientMessage.SetRings(1, 7, "GGGGG"))
-        assertEquals("BBG-.", p1.state().ioRings[0])
-        assertEquals("GGGGG", p2.state().ioRings[7])
+        p2.say(ClientMessage.SetRings(1, 0, "BBO-."))
+        p1.say(ClientMessage.SetRings(1, 7, "OOOOO"))
+        assertEquals("BBO-.", p1.state().ioRings[0])
+        assertEquals("OOOOO", p2.state().ioRings[7])
     }
 
     @Test
@@ -69,23 +69,23 @@ class InsideOutLobbyTest {
         assertEquals(ErrorCode.NOT_HOST, p2.lastError())
         p1.say(ClientMessage.SetInsideOutPlayers(1, 4))
         assertEquals(4, p2.state().ioPlayers)
-        p1.say(ClientMessage.SetRings(2, 3, "BGOPB"))
-        p2.say(ClientMessage.SetColour(2, "P"))
-        assertEquals("P", p1.colourOf(2))
+        p1.say(ClientMessage.SetRings(2, 3, "BOPGB"))
+        p2.say(ClientMessage.SetColour(2, "G"))
+        assertEquals("G", p1.colourOf(2))
         p1.say(ClientMessage.SetInsideOutPlayers(3, 3))
-        assertEquals("BGO.B", p1.state().ioRings[3])
+        assertEquals("BOP.B", p1.state().ioRings[3])
         assertNull(p1.colourOf(2))
     }
 
     @Test
     fun `a colour not in play is not taken, from a ring or a player`() {
         val (p1, p2) = room()
-        // Two play: blue and red (G).
+        // Two play: blue and orange.
         p2.say(ClientMessage.SetRings(1, 2, "BOGNB"))
-        assertEquals("B.G.B", p1.state().ioRings[2])
-        p2.say(ClientMessage.SetColour(2, "G"))
-        p2.say(ClientMessage.SetColour(3, "O"))
-        assertEquals("G", p1.colourOf(2))
+        assertEquals("BO..B", p1.state().ioRings[2])
+        p2.say(ClientMessage.SetColour(2, "O"))
+        p2.say(ClientMessage.SetColour(3, "G"))
+        assertEquals("O", p1.colourOf(2))
         p2.say(ClientMessage.SetColour(4, null))
         assertNull(p1.colourOf(2))
     }
@@ -93,7 +93,7 @@ class InsideOutLobbyTest {
     @Test
     fun `the host's reset wipes the displays and keeps the players' colours`() {
         val (p1, p2) = room()
-        p2.say(ClientMessage.SetRings(1, 5, "GBGBG"))
+        p2.say(ClientMessage.SetRings(1, 5, "OBOBO"))
         p2.say(ClientMessage.SetColour(2, "B"))
         p2.say(ClientMessage.ResetBoard(3))
         assertEquals(ErrorCode.NOT_HOST, p2.lastError())

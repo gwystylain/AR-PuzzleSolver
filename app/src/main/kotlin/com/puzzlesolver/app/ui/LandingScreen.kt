@@ -258,7 +258,7 @@ private val LOOKS: Map<String, Look> = mapOf(
     SPELLINATOR_ID to Look(SPELL_ACCENT, "One word from everyone's letters, in their colours", 2400) { p, c -> spellGlyph(p, c) },
     JUMBLE_ID to Look(JUMBLE_ACCENT, "Every word that uses all your letters", 2600) { p, c -> jumbleGlyph(p, c) },
     SEQUENCE_ID to Look(SEQUENCE_ACCENT, "Every wall's numbers on one board, counted lowest first", 3200) { p, c -> sequenceGlyph(p, c) },
-    INSIDE_OUT_ID to Look(INSIDE_OUT_ACCENT, "Every display's rings, and who hits what, inside first", 3200) { p, c -> insideOutGlyph(p, c) },
+    INSIDE_OUT_ID to Look(INSIDE_OUT_ACCENT, "Every display's rings, and who hits what, outside first", 3200) { p, c -> insideOutGlyph(p, c) },
     JIGSAW_ID to Look(JIGSAW_ACCENT, "Three photos of the floor, the pieces that make each shape", 3000) { p, c -> jigsawGlyph(p, c) },
     SIMON_ID to Look(SIMON_ACCENT, "Tap the colours as they flash, read the order back", 2500) { p, c -> simonGlyph(p, c) },
     SpotFinder.ID to Look(Color(0xFFFF3DCB), "Seven photos of the screen, every difference boxed", 2600) { p, c -> spotGlyph(p, c) },
@@ -774,7 +774,7 @@ private fun DrawScope.jigsawGlyph(phase: Float, accent: Color) {
 }
 
 /**
- * A display framed by five rectangles of light in two colours, the innermost going out one at
+ * A display framed by five rectangles of light in two colours, the outermost going out one at
  * a time -- the two colours taking turns, as the players do -- then the lot lit again.
  */
 private fun DrawScope.insideOutGlyph(phase: Float, @Suppress("UNUSED_PARAMETER") accent: Color) {
@@ -791,7 +791,7 @@ private fun DrawScope.insideOutGlyph(phase: Float, @Suppress("UNUSED_PARAMETER")
         val inset = pitch * (rings.size - 1 - i) + pitch / 2f
         val colour = INSIDE_OUT_COLOURS.getValue(band)
         drawRect(
-            if (i < gone) colour.copy(alpha = 0.12f) else colour,
+            if (rings.size - 1 - i < gone) colour.copy(alpha = 0.12f) else colour,
             Offset(inset, top + inset),
             Size(w - 2 * inset, h - 2 * inset),
             style = Stroke(width = pitch * 0.7f),

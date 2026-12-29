@@ -53,6 +53,7 @@ import com.puzzlesolver.core.puzzle.spot.SpotFinder
 import com.puzzlesolver.core.puzzle.terminal.TerminalAdapter
 import com.puzzlesolver.app.record.LogCapture
 import com.puzzlesolver.app.record.SessionStore
+import com.puzzlesolver.app.insideout.InsideOutScanner
 import com.puzzlesolver.app.jigsaw.JigsawController
 import com.puzzlesolver.app.spell.SpellController
 import com.puzzlesolver.app.spot.SpotController
@@ -164,6 +165,9 @@ class MainActivity : ComponentActivity() {
      * Spellinator's server and [SpellController] like Sequence, with the camera off.
      */
     private var insideOutOpen by mutableStateOf(false)
+
+    /** Inside Out: the host's scan, with a camera session of its own while it is up. */
+    private lateinit var insideOutScan: InsideOutScanner
 
     /**
      * Whether Simon Says is on screen, and its log of presses. No camera, no server; the
@@ -564,6 +568,29 @@ class MainActivity : ComponentActivity() {
         uri?.let { jigsaw.photoPicked(it) }
     }
 
+    /** Inside Out: the colours in play when a scan was asked for, while the camera permission was. */
+    private var insideOutScanWanted: String? = null
+
+    private val insideOutCameraPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val pool = insideOutScanWanted
+        insideOutScanWanted = null
+        when {
+            !granted -> toast("The camera permission is needed to scan; you can fill the displays in by hand")
+            pool != null && insideOutOpen -> insideOutScan.start(pool)
+        }
+    }
+
+    private fun scanInsideOut(pool: String) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            insideOutScanWanted = pool
+            insideOutCameraPermission.launch(Manifest.permission.CAMERA)
+            return
+        }
+        insideOutScan.start(pool)
+    }
+
     /** The region a photo was asked for while the camera permission was being asked for. */
     private var jigsawShotWanted: Int? = null
 
@@ -659,6 +686,11 @@ class MainActivity : ComponentActivity() {
         spot.onFound = spotLobby::found
         spot.onReset = spotLobby::reset
         jigsaw = JigsawController(this)
+        insideOutScan = InsideOutScanner(
+            this,
+            displayDegrees = { currentDisplayRotation() * 90 },
+            onTaken = { display, rings -> spell.setInsideOutRings(display, rings) },
+        )
         mines = MinesController(this) { pipeline.tuning() }
         pipeline.minesFrames = mines::onFrame
         // The host's scan goes to its Mines lobby; the host's phone plans it for everyone.
@@ -694,6 +726,7 @@ class MainActivity : ComponentActivity() {
                 val jumbleState by spell.jumble.collectAsState()
                 val sequenceState by spell.sequence.collectAsState()
                 val insideOutState by spell.insideOut.collectAsState()
+                val insideOutScanState by insideOutScan.state.collectAsState()
                 val jigsawState by spell.jigsaw.collectAsState()
                 val jigsawPhotos by jigsaw.state.collectAsState()
                 val spotState by spot.state.collectAsState()
@@ -850,6 +883,10 @@ class MainActivity : ComponentActivity() {
                                 InsideOutScreen(
                                     state = insideOutState,
                                     server = spellServer,
+                                    scan = insideOutScanState,
+                                    onScan = { scanInsideOut(it) },
+                                    onAimScan = { insideOutScan.aim(it) },
+                                    onCloseScan = { insideOutScan.stop() },
                                     onHost = { spell.hostInsideOut() },
                                     onJoin = { spell.joinInsideOut(it) },
                                     onLeave = { spell.leaveInsideOut() },
@@ -1079,6 +1116,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        // The camera goes with the screen; what has been taken is already in the lobby.
+        insideOutScan.stop()
         if (!cameraFree) pauseScanning()
         try {
             unregisterReceiver(debugReceiver)
@@ -1230,6 +1269,7 @@ class MainActivity : ComponentActivity() {
     private fun closeInsideOut() {
         if (!insideOutOpen) return
         insideOutOpen = false
+        insideOutScan.stop()
         spell.closeInsideOut()
     }
 
@@ -1287,6 +1327,7 @@ class MainActivity : ComponentActivity() {
         spot.release()
         spotLobby.release()
         jigsaw.release()
+        insideOutScan.release()
         mines.release()
         minesPlanner.release()
         link.release()
