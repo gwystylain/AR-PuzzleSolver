@@ -9,6 +9,7 @@ import com.puzzlesolver.app.BuildConfig
 import com.puzzlesolver.spell.Game
 import com.puzzlesolver.spell.GameMode
 import com.puzzlesolver.spell.LinkPlan
+import com.puzzlesolver.spell.UndercoverResult
 import com.puzzlesolver.spell.MinesPlan
 import com.puzzlesolver.spell.SpotResult
 import com.puzzlesolver.spell.client.JumbleSession
@@ -90,6 +91,14 @@ class SpellController(context: Context) {
     val link: StateFlow<SpellState> = _link.asStateFlow()
 
     /**
+     * Undercover: the wall of boards and one shape, played as a lobby -- the host scans, everyone
+     * sees where the shape is hidden. Its own session and seat, as Link has.
+     */
+    private val undercoverPrefs: SharedPreferences = app.getSharedPreferences("undercover", Context.MODE_PRIVATE)
+    private val _undercover = MutableStateFlow(SpellState())
+    val undercover: StateFlow<SpellState> = _undercover.asStateFlow()
+
+    /**
      * Spot: the screen of pictures, played as a lobby -- the host takes the photos and
      * compares them, everyone sees the answer. Its own session and seat, as Link has.
      */
@@ -150,6 +159,10 @@ class SpellController(context: Context) {
     private var linkMirror: Job? = null
     private var linkOpen = false
 
+    private var undercoverSession: SpellSession? = null
+    private var undercoverMirror: Job? = null
+    private var undercoverOpen = false
+
     private var spotSession: SpellSession? = null
     private var spotMirror: Job? = null
     private var spotOpen = false
@@ -161,7 +174,7 @@ class SpellController(context: Context) {
     /** The network is watched while any of the rooms is open. */
     private val anyOpen: Boolean
         get() = open || jumbleOpen || sequenceOpen || jigsawOpen || minesOpen || linkOpen || spotOpen ||
-            insideOutOpen
+            insideOutOpen || undercoverOpen
 
     fun open() {
         if (open) return
@@ -247,6 +260,20 @@ class SpellController(context: Context) {
         watchNetwork(anyOpen)
     }
 
+    fun openUndercover() {
+        if (undercoverOpen) return
+        undercoverOpen = true
+        undercoverFor(_server.value)?.start()
+        watchNetwork(true)
+    }
+
+    fun closeUndercover() {
+        if (!undercoverOpen) return
+        undercoverOpen = false
+        undercoverSession?.stop()
+        watchNetwork(anyOpen)
+    }
+
     fun openSpot() {
         if (spotOpen) return
         spotOpen = true
@@ -282,6 +309,7 @@ class SpellController(context: Context) {
         closeJigsaw()
         closeMines()
         closeLink()
+        closeUndercover()
         closeSpot()
         closeInsideOut()
         session?.close()
@@ -290,6 +318,7 @@ class SpellController(context: Context) {
         jigsawSession?.close()
         minesSession?.close()
         linkSession?.close()
+        undercoverSession?.close()
         spotSession?.close()
         insideOutSession?.close()
         scope.cancel()
@@ -352,6 +381,12 @@ class SpellController(context: Context) {
             _link.value = SpellState()
             val nextLink = linkFor(base)
             if (linkOpen) nextLink?.start()
+            undercoverSession?.close()
+            undercoverSession = null
+            undercoverMirror?.cancel()
+            _undercover.value = SpellState()
+            val nextUndercover = undercoverFor(base)
+            if (undercoverOpen) nextUndercover?.start()
             spotSession?.close()
             spotSession = null
             spotMirror?.cancel()
@@ -413,6 +448,12 @@ class SpellController(context: Context) {
     fun setLinkPlan(plan: LinkPlan?) = linkSession?.setLinkPlan(plan)
     fun setLinkStep(step: Int) = linkSession?.setLinkStep(step)
     fun dismissLinkNotice(id: Long) = linkSession?.dismissNotice(id)
+
+    fun hostUndercover() = undercoverSession?.host(GameMode.UNDERCOVER)
+    fun joinUndercover(lobby: String) = undercoverSession?.join(lobby)
+    fun leaveUndercover() = undercoverSession?.leave()
+    fun setUndercover(result: UndercoverResult?) = undercoverSession?.setUndercover(result)
+    fun dismissUndercoverNotice(id: Long) = undercoverSession?.dismissNotice(id)
 
     fun hostSpot() = spotSession?.host(GameMode.SPOT)
     fun joinSpot(lobby: String) = spotSession?.join(lobby)
@@ -512,6 +553,22 @@ class SpellController(context: Context) {
         return created
     }
 
+    private fun undercoverFor(base: String?): SpellSession? {
+        if (base == null) return null
+        undercoverSession?.let { if (it.server == base) return it }
+        val created = SpellSession(
+            base,
+            http,
+            PrefsStore(undercoverPrefs),
+            log = { Log.i(UNDERCOVER_TAG, it) },
+            game = Game.UNDERCOVER,
+        )
+        undercoverSession = created
+        undercoverMirror?.cancel()
+        undercoverMirror = scope.launch { created.state.collect { _undercover.value = it } }
+        return created
+    }
+
     private fun spotFor(base: String?): SpellSession? {
         if (base == null) return null
         spotSession?.let { if (it.server == base) return it }
@@ -574,6 +631,7 @@ class SpellController(context: Context) {
                 jigsawSession?.reconnectNow()
                 minesSession?.reconnectNow()
                 linkSession?.reconnectNow()
+                undercoverSession?.reconnectNow()
                 spotSession?.reconnectNow()
                 insideOutSession?.reconnectNow()
             }
@@ -589,6 +647,7 @@ class SpellController(context: Context) {
             jigsawSession?.networkLost()
             minesSession?.networkLost()
             linkSession?.networkLost()
+            undercoverSession?.networkLost()
             spotSession?.networkLost()
             insideOutSession?.networkLost()
         }
@@ -653,6 +712,7 @@ class SpellController(context: Context) {
         const val JIGSAW_TAG = "Jigsaw"
         const val MINES_TAG = "MinesLobby"
         const val LINK_TAG = "LinkLobby"
+        const val UNDERCOVER_TAG = "UndercoverLobby"
         const val SPOT_TAG = "SpotLobby"
         const val INSIDE_OUT_TAG = "InsideOutLobby"
         const val KEY_SERVER = "server"

@@ -34,6 +34,7 @@ import com.puzzlesolver.core.puzzle.gems.GemScanner
 import com.puzzlesolver.core.puzzle.gems.GemTargetStrip
 import com.puzzlesolver.core.puzzle.gems.GemTargets
 import com.puzzlesolver.core.puzzle.link.LinkScanner
+import com.puzzlesolver.core.puzzle.undercover.UndercoverScanner
 import com.puzzlesolver.core.puzzle.spot.ScreenLocator
 import com.puzzlesolver.core.puzzle.spot.ScreenMeter
 import com.puzzlesolver.core.puzzle.spot.SpotFinder
@@ -262,15 +263,22 @@ class ScanPipeline(
     @Volatile
     var linkFrames: ((RgbImage, Long) -> Unit)? = null
 
+    /**
+     * Where Undercover's frames go: the same wall as Link's, from the same camera. Called on the
+     * solver thread. See [com.puzzlesolver.app.undercover.UndercoverController].
+     */
+    @Volatile
+    var undercoverFrames: ((RgbImage, Long) -> Unit)? = null
+
     /** Whether the mines camera -- the LED-wall preset plus lattice frames -- has been set up. */
     @Volatile
     private var minesCameraApplied = false
 
-    /** Whether Link's camera -- the LED-wall preset alone -- has been set up. */
+    /** Whether Link's and Undercover's camera -- the LED-wall preset alone -- has been set up. */
     @Volatile
     private var linkCameraApplied = false
 
-    // Mines and Link both read every frame of a pan; these count them for the heartbeat.
+    // Mines, Link and Undercover read every frame of a pan; these count them for the heartbeat.
     @Volatile
     private var panFramesRead = 0L
 
@@ -500,7 +508,7 @@ class ScanPipeline(
      * indirection -- the alternative is a hardcoded list that silently goes stale.
      */
     /** Which pose-free live mode the camera is being driven for, if any. */
-    private enum class LiveMode { NONE, GEMS, TERMINAL, SPOT, MINES, LINK }
+    private enum class LiveMode { NONE, GEMS, TERMINAL, SPOT, MINES, LINK, UNDERCOVER }
 
     /**
      * One display to outline, in viewport pixels.
@@ -653,6 +661,8 @@ class ScanPipeline(
         val liveMines: Boolean = false,
         /** True while the pose-free camera is driving Link. */
         val liveLink: Boolean = false,
+        /** True while the pose-free camera is driving Undercover. */
+        val liveUndercover: Boolean = false,
         /**
          * The Spot screen's corners in viewport pixels, x then y, top-left round to
          * bottom-left; empty while it is not in view. Drawn so the user can see it is
@@ -721,7 +731,8 @@ class ScanPipeline(
          * property of the *pipeline* rather than of either puzzle -- which is why it is
          * asked as one question and not as two.
          */
-        val livePoseFree: Boolean get() = liveGems || liveTerminal || liveSpot || liveMines || liveLink
+        val livePoseFree: Boolean get() = liveGems || liveTerminal || liveSpot || liveMines || liveLink ||
+            liveUndercover
 
         /** Whether Spot is the mode picked. Never identified: it has no adapter to identify it. */
         val isSpotMode: Boolean get() = pinnedPuzzleId == SpotFinder.ID
@@ -734,6 +745,9 @@ class ScanPipeline(
 
         /** Whether Link is the mode picked. Picked, like Mines: it has no adapter to be identified by. */
         val isLinkMode: Boolean get() = pinnedPuzzleId == LinkScanner.ID
+
+        /** Whether Undercover is the mode picked. Picked, like Link. */
+        val isUndercoverMode: Boolean get() = pinnedPuzzleId == UndercoverScanner.ID
     }
 
     // --- GLSurfaceView.Renderer ------------------------------------------
@@ -957,6 +971,7 @@ class ScanPipeline(
                         liveSpot = false,
                         liveMines = false,
                         liveLink = false,
+                        liveUndercover = false,
                         gemOverlay = emptyList(),
                         terminalOverlay = emptyList(),
                         terminalSettled = false,
@@ -1037,7 +1052,7 @@ class ScanPipeline(
                 LiveMode.GEMS -> publishLive(it, frameStart)
                 LiveMode.SPOT -> publishLiveSpot(it, frameStart)
                 LiveMode.MINES -> publishLiveMines(it, frameStart)
-                LiveMode.LINK -> publishLiveLink(it, frameStart)
+                LiveMode.LINK, LiveMode.UNDERCOVER -> publishLiveLink(it, frameStart)
                 // The window between the user picking a canvas mode and the frame source
                 // actually being swapped back to ARCore for it. Claiming a mode here is
                 // not harmless: falling through to the Gems publisher is what left the
@@ -1226,19 +1241,20 @@ class ScanPipeline(
      * button that matters on the Link wall is lit, so there are no unlit buttons to count
      * and no lattice frames; every frame is a colour frame. Once per visit to the mode, so
      * the user's exposure steps hold. Lattice frames left on by Mines are taken off by
-     * [keepMinesCamera], which runs first.
+     * [keepMinesCamera], which runs first. Undercover is the same wall lit another way, and
+     * gets the same.
      */
     private fun keepLinkCamera(source: FrameSource) {
         val tuning = source.tuning ?: return
         if (!tuning.capabilities.available) return
-        if (liveMode != LiveMode.LINK) {
+        if (liveMode != LiveMode.LINK && liveMode != LiveMode.UNDERCOVER) {
             linkCameraApplied = false
             return
         }
         if (!linkCameraApplied) {
             linkCameraApplied = true
             tuning.applyLedWallPreset()
-            Log.i(TAG, "link active; applying the LED-wall preset")
+            Log.i(TAG, "${liveMode.name.lowercase()} active; applying the LED-wall preset")
         }
     }
 
@@ -1305,7 +1321,7 @@ class ScanPipeline(
         } else {
             ""
         }
-        val mines = if (liveMode == LiveMode.MINES || liveMode == LiveMode.LINK) {
+        val mines = if (followsPan) {
             // Per frame, averaged since the last heartbeat: the conversion and the scan
             // are the two halves of the cost, and which one grows says what to fix.
             val n = (panFramesRead - panReadAtHeartbeat).coerceAtLeast(1)
@@ -1313,8 +1329,8 @@ class ScanPipeline(
             panReadAtHeartbeat = panFramesRead
             panConvertNanos = 0L
             panScanNanos = 0L
-            if (liveMode == LiveMode.LINK) {
-                " link[read=$panFramesRead rate=%.1f/s ".format(n / elapsed) +
+            if (liveMode != LiveMode.MINES) {
+                " ${liveMode.name.lowercase()}[read=$panFramesRead rate=%.1f/s ".format(n / elapsed) +
                     "dropped=${liveSource?.droppedFrames ?: 0} $perFrame]"
             } else {
                 " mines[read=$panFramesRead lattice=$panLatticeRead single=$panSingleRead " +
@@ -1534,6 +1550,10 @@ class ScanPipeline(
         }
     }
 
+    /** Whether the mode reads a wall in one pan, and so wants every frame of it. */
+    private val followsPan: Boolean
+        get() = liveMode == LiveMode.MINES || liveMode == LiveMode.LINK || liveMode == LiveMode.UNDERCOVER
+
     /**
      * Asks for a gem scan, at a fraction of the frame rate.
      *
@@ -1546,8 +1566,8 @@ class ScanPipeline(
         if (solverBusy.get()) return
         // Mines counts columns as the wall goes by, and every frame it misses is a longer
         // step to match across. The others read whatever is in front of them now.
-        // Link follows its pan the same way.
-        if (liveMode != LiveMode.MINES && liveMode != LiveMode.LINK && frameCounter % LIVE_SCAN_EVERY_N_FRAMES != 0L) return
+        // Link and Undercover follow their pans the same way.
+        if (!followsPan && frameCounter % LIVE_SCAN_EVERY_N_FRAMES != 0L) return
         solverThread.enqueue(false)
     }
 
@@ -1864,16 +1884,19 @@ class ScanPipeline(
         liveScanMillis = (System.nanoTime() - started) / 1e6f
     }
 
+    /** Link, or Undercover: the same camera and the same nothing for the HUD to show. */
     private fun publishLiveLink(source: Camera2FrameSource, frameStart: Long) {
         val scanMs = liveScanMillis
+        val undercover = liveMode == LiveMode.UNDERCOVER
         publish {
             it.copy(
-                activePuzzleId = LinkScanner.ID,
+                activePuzzleId = if (undercover) UndercoverScanner.ID else LinkScanner.ID,
                 liveGems = false,
                 liveTerminal = false,
                 liveSpot = false,
                 liveMines = false,
-                liveLink = true,
+                liveLink = !undercover,
+                liveUndercover = undercover,
                 gemOverlay = emptyList(),
                 terminalOverlay = emptyList(),
                 spotOutline = emptyList(),
@@ -1883,7 +1906,7 @@ class ScanPipeline(
                 solved = false,
                 solutionLabel = "",
                 gridSummary = null,
-                puzzleName = "Link",
+                puzzleName = if (undercover) "Undercover" else "Link",
                 readStats = "scan " + scanMs.toInt() + "ms read=" + panFramesRead + " dropped=" + source.droppedFrames,
                 exposureHint = -1f,
                 frameMillis = (System.nanoTime() - frameStart) / 1e6f,
@@ -2301,6 +2324,7 @@ class ScanPipeline(
             SpotFinder.ID -> LiveMode.SPOT
             BombAdapter.ID -> LiveMode.MINES
             LinkScanner.ID -> LiveMode.LINK
+            UndercoverScanner.ID -> LiveMode.UNDERCOVER
             else -> LiveMode.NONE
         }
         // Set up afresh on the way in: Terminal and Spot meter the camera for themselves,
@@ -2335,10 +2359,10 @@ class ScanPipeline(
             spotCameraWatch.reset()
             gemSteadier.reset()
             // Spot has no adapter: it is not a wall the engine reads. Mines has one, but the
-            // live scan reads the wall now, not the engine. Link has none either.
+            // live scan reads the wall now, not the engine. Link and Undercover have none either.
             when (id) {
                 null -> engine.autoDetectPuzzle()
-                SpotFinder.ID, BombAdapter.ID, LinkScanner.ID -> Unit
+                SpotFinder.ID, BombAdapter.ID, LinkScanner.ID, UndercoverScanner.ID -> Unit
                 else -> engine.pinAdapter(id)
             }
         }
@@ -2552,8 +2576,9 @@ class ScanPipeline(
                         minesFrames?.let { runPanFrames(live, it) }
                         continue
                     }
-                    if (live != null && liveMode == LiveMode.LINK) {
-                        linkFrames?.let { sink -> runPanFrames(live) { image, _, t -> sink(image, t) } }
+                    if (live != null && (liveMode == LiveMode.LINK || liveMode == LiveMode.UNDERCOVER)) {
+                        val frames = if (liveMode == LiveMode.LINK) linkFrames else undercoverFrames
+                        frames?.let { sink -> runPanFrames(live) { image, _, t -> sink(image, t) } }
                         continue
                     }
                     if (live != null) {

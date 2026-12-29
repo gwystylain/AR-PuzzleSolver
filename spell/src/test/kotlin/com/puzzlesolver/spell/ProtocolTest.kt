@@ -45,6 +45,10 @@ class ProtocolTest {
             ClientMessage.SetRings(18, 7, "BG-.N"),
             ClientMessage.SetColour(19, "O"),
             ClientMessage.SetColour(20, null),
+            ClientMessage.Browse(Game.UNDERCOVER),
+            ClientMessage.Host(GameMode.UNDERCOVER),
+            ClientMessage.SetUndercover(21, UndercoverResult("RG.B.RB", listOf(3), listOf(listOf(6)), UndercoverFit.TURNED)),
+            ClientMessage.SetUndercover(22, null),
         )
         for (m in messages) assertEquals(m, Protocol.decodeClient(Protocol.encode(m)))
     }
@@ -136,7 +140,8 @@ class ProtocolTest {
         assertEquals(Game.LINK, GameMode.LINK.game)
         assertEquals(Game.SPOT, GameMode.SPOT.game)
         assertEquals(Game.INSIDE_OUT, GameMode.INSIDE_OUT.game)
-        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK, GameMode.SPOT, GameMode.INSIDE_OUT)
+        assertEquals(Game.UNDERCOVER, GameMode.UNDERCOVER.game)
+        val boards = setOf(GameMode.SEQUENCE, GameMode.JIGSAW, GameMode.MINES, GameMode.LINK, GameMode.SPOT, GameMode.INSIDE_OUT, GameMode.UNDERCOVER)
         assertTrue(GameMode.entries.filter { it !in boards }.all { it.game == Game.SPELLINATOR })
     }
 
@@ -312,6 +317,27 @@ class ProtocolTest {
         assertNotNull(ClientMessage.SetLinkStep(1, -1).problem())
         val message = ClientMessage.SetLinkPlan(2, plan)
         assertEquals(message, Protocol.decodeClient(Protocol.encode(message)))
+    }
+
+    @Test
+    fun `an undercover answer names buttons on its own wall, and the biggest fits in one message`() {
+        val good = UndercoverResult("RG..RG/BB..BB", listOf(0, 1, 6), listOf(listOf(4, 5, 10)))
+        assertNull(ClientMessage.SetUndercover(1, good).problem())
+        assertNull(ClientMessage.SetUndercover(1, good.copy(shape = emptyList(), finds = emptyList(), total = 0)).problem(), "no shape seen")
+        assertNotNull(ClientMessage.SetUndercover(1, good.copy(board = "RG/R")).problem(), "rows the same length")
+        assertNotNull(ClientMessage.SetUndercover(1, good.copy(board = good.board.replace('R', 'W'))).problem(), "five colours")
+        assertNotNull(ClientMessage.SetUndercover(1, good.copy(shape = listOf(0, 1, 12))).problem(), "off the wall")
+        assertNotNull(ClientMessage.SetUndercover(1, good.copy(finds = listOf(listOf(4, 5)))).problem(), "a find is the whole shape")
+        assertNotNull(ClientMessage.SetUndercover(1, good.copy(total = 0)).problem())
+
+        val cells = List(UndercoverBoard.MAX_SHAPE) { 610 + it }
+        val biggest = UndercoverResult(
+            List(9) { "R".repeat(70) }.joinToString("/"), cells, List(UndercoverBoard.MAX_FINDS) { cells }, UndercoverFit.TURNED, 100,
+        )
+        val message = ClientMessage.SetUndercover(1_000_000, biggest)
+        assertNull(message.problem())
+        val bytes = Protocol.encode(message).length
+        assertTrue(bytes <= Rules.MAX_FRAME_BYTES, "$bytes bytes")
     }
 
     @Test

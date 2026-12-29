@@ -122,6 +122,11 @@ data class Room(
      * other lobby.
      */
     val ioRings: List<String> = emptyList(),
+    /**
+     * Undercover: the wall as scanned and where its shape is hidden, as sent from here or as the
+     * server has it; null before a scan.
+     */
+    val undercover: com.puzzlesolver.spell.UndercoverResult? = null,
 ) {
     /** Every letter anyone in the lobby has, as a [LetterMask]. */
     val everyone: Int get() = players.fold(LetterMask.of(letters)) { m, p -> m or LetterMask.of(p.letters) }

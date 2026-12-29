@@ -13,8 +13,9 @@ list played alone, [Sequence](SEQUENCE.md), a board of numbers shared the same w
 [Mines](BOMB_PUZZLE.md#played-as-a-lobby) wall, scanned by the host and planned for everyone,
 the [Link](LINK_PUZZLE.md) wall, scanned by the host and split between the team, and the
 [Spot](SPOT_PUZZLE.md#played-as-a-lobby) screen, photographed by the host and compared for
-everyone, and [Inside Out](INSIDE_OUT.md)'s displays, filled in by everyone and planned on
-every phone; all eight talk only to that server.
+everyone, [Inside Out](INSIDE_OUT.md)'s displays, filled in by everyone and planned on
+every phone, and the [Undercover](UNDERCOVER.md) wall, scanned and solved by the host and
+shown to everyone; all nine talk only to that server.
 
 ## Playing
 
@@ -222,7 +223,7 @@ a future protocol can be served alongside this one.
 
 | Phone sends | Meaning |
 | --- | --- |
-| `browse {game}` | Send me the lobby list, now and on every change: `spellinator` (the default), [`sequence`](SEQUENCE.md), [`jigsaw`](JIGSAW.md), [`mines`](BOMB_PUZZLE.md#played-as-a-lobby), [`link`](LINK_PUZZLE.md), [`spot`](SPOT_PUZZLE.md#played-as-a-lobby) or [`inside_out`](INSIDE_OUT.md) |
+| `browse {game}` | Send me the lobby list, now and on every change: `spellinator` (the default), [`sequence`](SEQUENCE.md), [`jigsaw`](JIGSAW.md), [`mines`](BOMB_PUZZLE.md#played-as-a-lobby), [`link`](LINK_PUZZLE.md), [`spot`](SPOT_PUZZLE.md#played-as-a-lobby), [`inside_out`](INSIDE_OUT.md) or [`undercover`](UNDERCOVER.md) |
 | `host {mode}` / `join {lobby}` | Seat me; `host` opens a lobby playing `classic`, `one_and_done`, `tic_tac_toe` or `levels_6_plus` |
 | `resume {lobby, player, token}` | Give me back my seat after a dropped connection |
 | `letters {seq, letters}` | My letters are now these |
@@ -234,6 +235,7 @@ a future protocol can be served alongside this one.
 | `region`, `reset` | [Jigsaw](JIGSAW.md)'s floor |
 | `mines_board`, `mines_cell`, `budget`, `mines_plan` | [Mines](BOMB_PUZZLE.md#played-as-a-lobby)' wall: the host's scan, anyone's correction of a button, anyone's budget, the host's plan |
 | `link_board`, `link_plan`, `link_step` | [Link](LINK_PUZZLE.md)'s wall, host only: the scan (or a correction), who presses what, the pair being pressed now |
+| `undercover {seq, result}` | [Undercover](UNDERCOVER.md)'s wall, host only: the boards, the shape and where it is hidden, in one -- or null for a new round |
 | `io_players`, `io_rings`, `io_colour`, `reset` | [Inside Out](INSIDE_OUT.md)'s displays: the host's count of players, anyone's display, each player's own colour, the host's wipe |
 | `spot_taken`, `spot_result` | [Spot](SPOT_PUZZLE.md#played-as-a-lobby)'s round, host only: how many photos are in, and the answer -- one box a photo -- or null for a new round |
 | `leave`, `ping {at}` | |
@@ -465,8 +467,8 @@ Environment variables on the container; the defaults are what the YAML relies on
   against the real CSW24 list when it is present (skipped in CI, where it is not).
 - `ProtocolTest`: every message round-trips; junk and out-of-range values are refused.
 - `LobbyManagerTest`: seats, the grace period, resuming and taking over, the caps, against
-  a fake clock and no sockets. `SequenceTest`, `JigsawTest`, `MinesLobbyTest`, `LinkLobbyTest` and
-  `SpotLobbyTest` the same for each board's own messages -- Spot's pictures included, put
+  a fake clock and no sockets. `SequenceTest`, `JigsawTest`, `MinesLobbyTest`, `LinkLobbyTest`,
+  `UndercoverLobbyTest` and `SpotLobbyTest` the same for each board's own messages -- Spot's pictures included, put
   and fetched by seat and token as the HTTP routes do.
 - `EndToEndTest`: everything above, for real, through `FlakyProxy`, Jumble's session
   included; plus the server's defences tried from a raw socket.

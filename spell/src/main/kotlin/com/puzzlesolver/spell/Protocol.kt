@@ -253,6 +253,15 @@ sealed interface ClientMessage {
     @SerialName("io_colour")
     data class SetColour(val seq: Long, val colour: String? = null) : ClientMessage
 
+    /**
+     * Undercover, from the host only: the wall as their scan read it with the shape and where it
+     * is hidden, or null for a new round. The whole answer in one, so there is nothing to put
+     * together at the other end.
+     */
+    @Serializable
+    @SerialName("undercover")
+    data class SetUndercover(val seq: Long, val result: UndercoverResult? = null) : ClientMessage
+
     /** Echoed straight back as [ServerMessage.Pong], to time the round trip and prove the link is alive. */
     @Serializable
     @SerialName("ping")
@@ -377,6 +386,11 @@ sealed interface ClientMessage {
             colour != null && !InsideOutBoard.isColour(colour) -> "bad colour"
             else -> null
         }
+        is SetUndercover -> when {
+            seq < 0 -> "bad seq"
+            result != null && !UndercoverBoard.isValid(result) -> "bad result"
+            else -> null
+        }
     }
 }
 
@@ -477,6 +491,13 @@ sealed interface ServerMessage {
          * each its bands inner first as [InsideOutBoard] spells them. Empty in any other lobby.
          */
         val ioRings: List<String> = emptyList(),
+        /**
+         * Undercover: the wall as scanned and where its shape is hidden; null before a scan. Left
+         * out when null, so no other lobby's updates carry it.
+         */
+        @OptIn(ExperimentalSerializationApi::class)
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val undercover: UndercoverResult? = null,
     ) : ServerMessage
 
     /** You have left; you are browsing again. */
@@ -578,6 +599,13 @@ enum class GameMode {
      */
     @SerialName("inside_out")
     INSIDE_OUT,
+
+    /**
+     * The wall of six boards and one shape: the host scans it, and everyone sees where in the
+     * boards the shape is hidden. Listed apart. See [UndercoverBoard].
+     */
+    @SerialName("undercover")
+    UNDERCOVER,
     ;
 
     /** Whose lobby list a lobby playing this appears in. */
@@ -589,6 +617,7 @@ enum class GameMode {
             LINK -> Game.LINK
             SPOT -> Game.SPOT
             INSIDE_OUT -> Game.INSIDE_OUT
+            UNDERCOVER -> Game.UNDERCOVER
             else -> Game.SPELLINATOR
         }
 }
@@ -619,6 +648,9 @@ enum class Game {
 
     @SerialName("inside_out")
     INSIDE_OUT,
+
+    @SerialName("undercover")
+    UNDERCOVER,
 }
 
 /**
@@ -858,6 +890,63 @@ data class LinkPlan(
 data class LinkTurn(val host: Int, val other: Int, val by: Int)
 
 /**
+ * What an Undercover lobby shows: the wall in [LinkBoard]'s letters and rows, the shape by
+ * itself in the middle of it, and where in the boards that shape is hidden. A button is named
+ * by `row * columns + column`.
+ *
+ * Held to what fits in one socket message ([Rules.MAX_FRAME_BYTES]): the room's wall is seven
+ * rows of some 64, and a shape about four buttons.
+ */
+object UndercoverBoard {
+    const val MAX_ROWS = 12
+    const val MAX_COLUMNS = 96
+    /** Characters of board, row breaks and all. */
+    const val MAX_TEXT = 640
+    const val MAX_SHAPE = 12
+    const val MAX_FINDS = 4
+
+    fun isValid(result: UndercoverResult): Boolean {
+        val rows = result.board.split(LinkBoard.ROW_BREAK)
+        val width = rows[0].length
+        if (result.board.length > MAX_TEXT || rows.size > MAX_ROWS || width !in 1..MAX_COLUMNS) return false
+        if (!rows.all { row -> row.length == width && row.all { it in LinkBoard.CELLS } }) return false
+        val cells = 0 until rows.size * width
+        return result.shape.size <= MAX_SHAPE && result.shape.all { it in cells } &&
+            result.finds.size <= MAX_FINDS && result.total >= result.finds.size &&
+            result.finds.all { find -> find.size == result.shape.size && find.all { it in cells } }
+    }
+}
+
+/** How well a place in the boards fits an Undercover wall's shape. */
+@Serializable
+enum class UndercoverFit {
+    /** Every button the same, the way up the shape is shown. */
+    @SerialName("exact")
+    EXACT,
+
+    /** Every button the same, with the shape turned. */
+    @SerialName("turned")
+    TURNED,
+
+    /** The nearest there is, a button or more out: something was misread. */
+    @SerialName("near")
+    NEAR,
+}
+
+/** An Undercover wall and its answer, worked out on the host's phone. See [UndercoverBoard]. */
+@Serializable
+data class UndercoverResult(
+    val board: String,
+    /** The buttons of the shape by itself; empty when the scan saw none. */
+    val shape: List<Int> = emptyList(),
+    /** Each place it was found, the best first; empty when it was not. */
+    val finds: List<List<Int>> = emptyList(),
+    val fit: UndercoverFit = UndercoverFit.EXACT,
+    /** Places that fit as well in all, of which [finds] may be only the first few. */
+    val total: Int = finds.size,
+)
+
+/**
  * A Spot lobby's round: the host's photos of the screen, one per picture the room shows, and
  * the answer for each once they have been compared on the host's phone.
  *
@@ -1060,8 +1149,9 @@ object ErrorCode {
      * Only a One and Done 2.0 lobby's host saves its words, only a Sequence lobby's host counts
      * or resets, only a Jigsaw lobby's host resets, only a Mines lobby's host sends the
      * board and the plan, only a Link lobby's host sends the board and the plan and steps
-     * through it, only a Spot lobby's host sends the count, the answer and the pictures, and
-     * only an Inside Out lobby's host says how many play and wipes the displays.
+     * through it, only a Spot lobby's host sends the count, the answer and the pictures,
+     * only an Inside Out lobby's host says how many play and wipes the displays, and only an
+     * Undercover lobby's host sends the answer.
      */
     const val NOT_HOST = "not_host"
 }

@@ -230,6 +230,8 @@ class LogCapture(private val directory: File) {
             "MinesController",
             "MinesLobby",
             "LinkLobby",
+            "Undercover",
+            "UndercoverLobby",
             "Spellinator",
             "Camera2Source",
             "CameraProbe",

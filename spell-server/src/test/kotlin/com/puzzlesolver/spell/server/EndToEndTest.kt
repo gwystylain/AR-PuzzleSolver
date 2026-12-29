@@ -16,6 +16,7 @@ import com.puzzlesolver.spell.LetterMask
 import com.puzzlesolver.spell.Lexicon
 import com.puzzlesolver.spell.Protocol
 import com.puzzlesolver.spell.Rules
+import com.puzzlesolver.spell.UndercoverResult
 import com.puzzlesolver.spell.client.JumbleSession
 import com.puzzlesolver.spell.client.JumbleState
 import com.puzzlesolver.spell.client.Link
@@ -359,6 +360,27 @@ class EndToEndTest {
         for (p in listOf(a, b, c)) {
             p.await("a new round") { st -> st.room?.let { it.linkCurrent && it.linkBoard == null && it.linkPlan == null && it.linkStep == 0 } == true }
         }
+    }
+
+    @Test
+    fun `undercover through the phones - the host's scan is everyone's answer`() {
+        val s = server()
+        val a = session(s.port, game = Game.UNDERCOVER)
+        val b = session(s.port, game = Game.UNDERCOVER)
+        val c = session(s.port, game = Game.UNDERCOVER)
+        val id = a.hostLobby(GameMode.UNDERCOVER)
+        b.joinLobby(id)
+        val answer = UndercoverResult("RGRGB..RG..PRGBB", listOf(7, 8), listOf(listOf(0, 1), listOf(2, 3), listOf(12, 13)))
+
+        b.setUndercover(answer.copy(finds = emptyList(), total = 0)) // not the host: the phone does not even ask
+        a.setUndercover(answer)
+        assertEquals(answer, b.await("the answer") { it.room?.undercover != null }.room!!.undercover)
+        // Someone who joins once it is in has it too.
+        c.joinLobby(id)
+        assertEquals(answer, c.await("the answer") { it.room?.undercover != null }.room!!.undercover)
+
+        a.setUndercover(null)
+        for (p in listOf(a, b, c)) p.await("a new round") { st -> st.room?.let { it.current && it.undercover == null } == true }
     }
 
     /** A stand-in for a picture: anything that starts as a JPEG does. */

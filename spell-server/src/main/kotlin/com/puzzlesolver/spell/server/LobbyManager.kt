@@ -24,6 +24,7 @@ import com.puzzlesolver.spell.SpotBoard
 import com.puzzlesolver.spell.SpotResult
 import com.puzzlesolver.spell.TicTacToe
 import com.puzzlesolver.spell.Token
+import com.puzzlesolver.spell.UndercoverResult
 import org.slf4j.LoggerFactory
 import java.security.SecureRandom
 import java.util.Base64
@@ -124,6 +125,9 @@ class LobbyManager(
 
         /** Link: the turn being pressed now. */
         var linkStep = 0
+
+        /** Undercover: the wall and where its shape is hidden; null before a scan. */
+        var undercover: UndercoverResult? = null
 
         /** Spot: how many photos of the round the host has kept. */
         var spotTaken = 0
@@ -302,6 +306,12 @@ class LobbyManager(
                     change(peer, message.seq) { lobby, _ ->
                         val turns = lobby.linkPlan?.turns?.size ?: 0
                         lobby.linkStep = message.step.coerceIn(0, turns)
+                    }
+                }
+                is ClientMessage.SetUndercover -> if (boardHost(peer, "sends the scan", GameMode.UNDERCOVER)) {
+                    change(peer, message.seq) { lobby, _ ->
+                        lobby.undercover = message.result
+                        log.info("lobby {}: {}", lobby.id, if (message.result == null) "new round" else "wall scanned")
                     }
                 }
                 is ClientMessage.SetSpotTaken -> if (boardHost(peer, "takes the photos", GameMode.SPOT)) {
@@ -698,7 +708,8 @@ class LobbyManager(
         val each = lobby.players.values.map { LetterMask.of(it.letters) }.toIntArray()
         val everyone = each.fold(0) { m, p -> m or p }
         if (lobby.mode == GameMode.SEQUENCE || lobby.mode == GameMode.JIGSAW || lobby.mode == GameMode.MINES ||
-            lobby.mode == GameMode.LINK || lobby.mode == GameMode.SPOT || lobby.mode == GameMode.INSIDE_OUT
+            lobby.mode == GameMode.LINK || lobby.mode == GameMode.SPOT || lobby.mode == GameMode.INSIDE_OUT ||
+            lobby.mode == GameMode.UNDERCOVER
         ) {
             // Numbers, a floor or a wall, not letters: there are no words to look for.
         } else if (lobby.mode == GameMode.ONE_AND_DONE) {
@@ -756,6 +767,7 @@ class LobbyManager(
                 spotPictures = lobby.pictureMask,
                 ioPlayers = if (lobby.mode == GameMode.INSIDE_OUT) lobby.ioPlayers else 0,
                 ioRings = if (lobby.mode == GameMode.INSIDE_OUT) lobby.ioRings.toList() else emptyList(),
+                undercover = lobby.undercover,
             ),
         )
     }

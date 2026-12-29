@@ -360,7 +360,7 @@ class LinkFrameReader {
             }
         }
 
-        private fun meanAround(img: GrayImage, cx: Float, cy: Float, radius: Float): Float {
+        internal fun meanAround(img: GrayImage, cx: Float, cy: Float, radius: Float): Float {
             val r = radius.toInt().coerceAtLeast(1)
             val x0 = (cx.toInt() - r).coerceAtLeast(0)
             val x1 = (cx.toInt() + r).coerceAtMost(img.width - 1)
@@ -375,7 +375,7 @@ class LinkFrameReader {
             return if (count == 0) 0f else sum.toFloat() / count
         }
 
-        private fun medianNearest(xs: FloatArray, ys: FloatArray): Float {
+        internal fun medianNearest(xs: FloatArray, ys: FloatArray): Float {
             val n = xs.size
             if (n < 2) return -1f
             val nearest = FloatArray(n)

@@ -49,6 +49,8 @@ import com.puzzlesolver.core.puzzle.link.LinkColour
 import com.puzzlesolver.core.puzzle.link.LinkPanel
 import com.puzzlesolver.core.puzzle.link.LinkScanner
 import com.puzzlesolver.core.puzzle.link.LinkWall
+import com.puzzlesolver.core.puzzle.undercover.UndercoverScanner
+import com.puzzlesolver.core.puzzle.undercover.UndercoverWall
 import com.puzzlesolver.core.puzzle.spot.SpotFinder
 import com.puzzlesolver.core.puzzle.terminal.TerminalAdapter
 import com.puzzlesolver.app.record.LogCapture
@@ -62,8 +64,10 @@ import com.puzzlesolver.app.mines.MinesController
 import com.puzzlesolver.app.mines.MinesLobbyPlanner
 import com.puzzlesolver.app.link.LinkController
 import com.puzzlesolver.app.link.LinkLobbyPlanner
+import com.puzzlesolver.app.undercover.UndercoverController
 import com.puzzlesolver.app.ui.LandingScreen
 import com.puzzlesolver.app.ui.LinkScreen
+import com.puzzlesolver.app.ui.UndercoverScreen
 import com.puzzlesolver.app.ui.PuzzleSolverTheme
 import com.puzzlesolver.app.ui.InsideOutScreen
 import com.puzzlesolver.app.ui.ScanScreen
@@ -215,6 +219,9 @@ class MainActivity : ComponentActivity() {
 
     /** Link: on the host's phone, works out who in the lobby presses what. */
     private lateinit var linkPlanner: LinkLobbyPlanner
+
+    /** Undercover: the wall read in one pan on the host's phone, and the shape found in it. */
+    private lateinit var undercover: UndercoverController
 
     /** A guide, Spellinator, Jumble, Sequence, Jigsaw, Simon Says or Inside Out is up, so the camera is off. */
     private val cameraFree: Boolean
@@ -475,6 +482,32 @@ class MainActivity : ComponentActivity() {
                 spell.setLinkStep(step)
                 Log.i(TAG, "debug: link step $step")
             }
+            // Undercover's, the same way as Link's.
+            if (intent.getBooleanExtra("undercoverhost", false)) {
+                spell.hostUndercover()
+                Log.i(TAG, "debug: undercover host")
+            }
+            if (intent.getBooleanExtra("undercoverscan", false)) {
+                undercover.startScan()
+                Log.i(TAG, "debug: undercover scan")
+            }
+            if (intent.getBooleanExtra("undercoverfinish", false)) {
+                undercover.finishScan()
+                Log.i(TAG, "debug: undercover finish")
+            }
+            if (intent.getBooleanExtra("undercoverrescan", false)) {
+                undercover.rescan()
+                spell.setUndercover(null)
+                Log.i(TAG, "debug: undercover rescan")
+            }
+            intent.getStringExtra("undercoverboard")?.let { rows ->
+                try {
+                    undercover.showBoard(UndercoverWall.parse(rows))
+                    Log.i(TAG, "debug: undercover board")
+                } catch (e: IllegalArgumentException) {
+                    Log.w(TAG, "debug: undercover board not read: ${e.message}")
+                }
+            }
             // A board to show as the answer, rows separated by '/', in board.txt's letters:
             // the answer screen can then be looked at without a wall to scan.
             intent.getStringExtra("minesboard")?.let { rows ->
@@ -705,6 +738,9 @@ class MainActivity : ComponentActivity() {
             linkPlanner.scanned(wall)
             spell.setLinkBoard(LinkLobbyPlanner.boardText(wall))
         }
+        undercover = UndercoverController(this) { pipeline.tuning() }
+        pipeline.undercoverFrames = undercover::onFrame
+        undercover.onScanned = { result -> spell.setUndercover(result) }
 
         glView = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
@@ -736,6 +772,8 @@ class MainActivity : ComponentActivity() {
                 val minesLobby by spell.mines.collectAsState()
                 val linkState by link.state.collectAsState()
                 val linkLobby by spell.link.collectAsState()
+                val undercoverState by undercover.state.collectAsState()
+                val undercoverLobby by spell.undercover.collectAsState()
                 // Mines is held sideways, whatever the rotation lock says. The wall is 7
                 // buttons by 64: sideways the camera sees about 15 columns at a time
                 // against 9 upright, each stays in view nearly twice as long, and twice
@@ -743,8 +781,10 @@ class MainActivity : ComponentActivity() {
                 // the same shape. Either way up: the camera follows the display, and the
                 // half turn between the two is caught per frame. Link is the same wall's
                 // shape -- two bands of panels some sixty buttons long -- and goes sideways
-                // too. Every other mode goes back to the manifest's choice.
-                val sidewaysOnScreen = (uiState.isMinesMode || uiState.isLinkMode) && !showLanding && !cameraFree
+                // too, and Undercover is that wall lit another way. Every other mode goes
+                // back to the manifest's choice.
+                val sidewaysOnScreen = (uiState.isMinesMode || uiState.isLinkMode || uiState.isUndercoverMode) &&
+                    !showLanding && !cameraFree
                 LaunchedEffect(sidewaysOnScreen) {
                     requestedOrientation = if (sidewaysOnScreen) {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -766,6 +806,10 @@ class MainActivity : ComponentActivity() {
                     if (linkInPlay) spell.openLink() else spell.closeLink()
                 }
                 LaunchedEffect(linkLobby.room) { linkPlanner.onRoom(linkLobby.room) }
+                val undercoverInPlay = uiState.isUndercoverMode && !showLanding && !cameraFree
+                LaunchedEffect(undercoverInPlay) {
+                    if (undercoverInPlay) spell.openUndercover() else spell.closeUndercover()
+                }
                 // And Spot: everyone but the host fetches the answer's pictures as they come.
                 val spotInPlay = uiState.isSpotMode && !showLanding && !cameraFree
                 LaunchedEffect(spotInPlay) {
@@ -1027,6 +1071,33 @@ class MainActivity : ComponentActivity() {
                                     onSetServer = { spell.setServer(it) },
                                 )
                             }
+                        } else if (uiState.isUndercoverMode) {
+                            {
+                                UndercoverScreen(
+                                    scan = undercoverState,
+                                    lobby = undercoverLobby,
+                                    server = spellServer,
+                                    onHost = {
+                                        undercover.rescan()
+                                        spell.hostUndercover()
+                                    },
+                                    onJoin = { spell.joinUndercover(it) },
+                                    onLeave = {
+                                        spell.leaveUndercover()
+                                        undercover.rescan()
+                                    },
+                                    onScan = { undercover.startScan() },
+                                    onFinish = { undercover.finishScan() },
+                                    onCancelScan = { undercover.rescan() },
+                                    onRescan = {
+                                        undercover.rescan()
+                                        spell.setUndercover(null)
+                                    },
+                                    onNudgeExposure = { undercover.nudgeExposure(it) },
+                                    onDismissNotice = { spell.dismissUndercoverNotice(it) },
+                                    onSetServer = { spell.setServer(it) },
+                                )
+                            }
                         } else null,
                     )
                     LandingScreen(
@@ -1042,6 +1113,7 @@ class MainActivity : ComponentActivity() {
                         onSelectInsideOut = { enterInsideOut() },
                         onSelectSpot = { selectPuzzleMode(SpotFinder.ID) },
                         onSelectLink = { selectPuzzleMode(LinkScanner.ID) },
+                        onSelectUndercover = { selectPuzzleMode(UndercoverScanner.ID) },
                         debug = showDebugPanel,
                         onToggleDebug = { showDebugPanel = !showDebugPanel },
                     )
@@ -1066,7 +1138,7 @@ class MainActivity : ComponentActivity() {
                 // discovered afterwards is not one to leave to memory. An explicit Stop
                 // is respected.
                 val liveMode = uiState.isGemsMode || uiState.isTerminalMode || uiState.isSpotMode ||
-                    uiState.isMinesMode || uiState.isLinkMode
+                    uiState.isMinesMode || uiState.isLinkMode || uiState.isUndercoverMode
                 if (liveMode && !cameraFree && !loggingSuppressed && !logCapture.isRunning) {
                     startLogging()
                 }
@@ -1332,6 +1404,7 @@ class MainActivity : ComponentActivity() {
         minesPlanner.release()
         link.release()
         linkPlanner.release()
+        undercover.release()
         probe?.close()
         pipeline.release()
         pipeline.frameSource.get()?.close()
@@ -1388,7 +1461,7 @@ class MainActivity : ComponentActivity() {
         leaveCameraFree()
         pipeline.selectPuzzleMode(id)
         val wantsLiveCamera = id == GemAdapter.ID || id == TerminalAdapter.ID || id == SpotFinder.ID ||
-            id == BombAdapter.ID || id == LinkScanner.ID
+            id == BombAdapter.ID || id == LinkScanner.ID || id == UndercoverScanner.ID
         if (wantsLiveCamera != usingLiveCamera) {
             usingLiveCamera = wantsLiveCamera
             startLiveSource()

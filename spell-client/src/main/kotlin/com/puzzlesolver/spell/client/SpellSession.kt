@@ -19,6 +19,8 @@ import com.puzzlesolver.spell.SequenceBoard
 import com.puzzlesolver.spell.ServerMessage
 import com.puzzlesolver.spell.SpotBoard
 import com.puzzlesolver.spell.SpotResult
+import com.puzzlesolver.spell.UndercoverBoard
+import com.puzzlesolver.spell.UndercoverResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -428,6 +430,22 @@ class SpellSession(
         publish()
     }
 
+    /**
+     * Undercover, host only: the wall this phone scanned and where its shape is, or null for a
+     * new round. Shown here at once; kept and sent again until the server has it.
+     */
+    fun setUndercover(result: UndercoverResult?) = post {
+        if (!hostsUndercover()) return@post
+        if (result != null && !UndercoverBoard.isValid(result)) return@post
+        val change = PendingUndercover(++seq, result)
+        pendingUndercover = change
+        if (seated) {
+            send(ClientMessage.SetUndercover(change.seq, result))
+            changeSentAt = now()
+        }
+        publish()
+    }
+
     /** Spot, host only: how many photos of the round are kept. A value, shown here at once. */
     fun setSpotTaken(taken: Int) = post {
         if (!hostsSpot()) return@post
@@ -595,6 +613,7 @@ class SpellSession(
     private data class PendingLinkBoard(val seq: Long, val board: String?)
     private data class PendingLinkPlan(val seq: Long, val plan: LinkPlan?)
     private data class PendingLinkStep(val seq: Long, val step: Int)
+    private data class PendingUndercover(val seq: Long, val result: UndercoverResult?)
     private data class PendingSpotTaken(val seq: Long, val taken: Int)
     private data class PendingSpotResult(val seq: Long, val result: SpotResult?)
     private data class PendingIoPlayers(val seq: Long, val players: Int)
@@ -610,6 +629,9 @@ class SpellSession(
     private var pendingLinkBoard: PendingLinkBoard? = null
     private var pendingLinkPlan: PendingLinkPlan? = null
     private var pendingLinkStep: PendingLinkStep? = null
+
+    /** Undercover: the host's answer that the server has not yet acknowledged. */
+    private var pendingUndercover: PendingUndercover? = null
 
     /** Spot: the host's count and answer that the server has not yet acknowledged. */
     private var pendingSpotTaken: PendingSpotTaken? = null
@@ -814,6 +836,7 @@ class SpellSession(
             pendingLinkBoard?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkBoard(it.seq, it.board)) }
             pendingLinkPlan?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkPlan(it.seq, it.plan)) }
             pendingLinkStep?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetLinkStep(it.seq, it.step)) }
+            pendingUndercover?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetUndercover(it.seq, it.result)) }
             pendingSpotTaken?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetSpotTaken(it.seq, it.taken)) }
             pendingSpotResult?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetSpotResult(it.seq, it.result)) }
             pendingIoPlayers?.takeIf { it.seq > ack }?.let { add(it.seq to ClientMessage.SetInsideOutPlayers(it.seq, it.players)) }
@@ -839,6 +862,7 @@ class SpellSession(
                 Game.LINK -> "Link lobbies"
                 Game.SPOT -> "Spot lobbies"
                 Game.INSIDE_OUT -> "Inside Out lobbies"
+                Game.UNDERCOVER -> "Undercover lobbies"
                 else -> "Sequence"
             }
             notify("The server is older than $name and needs updating")
@@ -865,6 +889,7 @@ class SpellSession(
         pendingLinkBoard?.let { if (mine.ack >= it.seq) pendingLinkBoard = null }
         pendingLinkPlan?.let { if (mine.ack >= it.seq) pendingLinkPlan = null }
         pendingLinkStep?.let { if (mine.ack >= it.seq) pendingLinkStep = null }
+        pendingUndercover?.let { if (mine.ack >= it.seq) pendingUndercover = null }
         pendingSpotTaken?.let { if (mine.ack >= it.seq) pendingSpotTaken = null }
         pendingSpotResult?.let { if (mine.ack >= it.seq) pendingSpotResult = null }
         pendingIoPlayers?.let { if (mine.ack >= it.seq) pendingIoPlayers = null }
@@ -880,6 +905,7 @@ class SpellSession(
             pendingLinkBoard = null
             pendingLinkPlan = null
             pendingLinkStep = null
+            pendingUndercover = null
             pendingSpotTaken = null
             pendingSpotResult = null
             pendingIoPlayers = null
@@ -1017,6 +1043,7 @@ class SpellSession(
         pendingLinkBoard = null
         pendingLinkPlan = null
         pendingLinkStep = null
+        pendingUndercover = null
         pendingSpotTaken = null
         pendingSpotResult = null
         pendingIoPlayers = null
@@ -1111,6 +1138,15 @@ class SpellSession(
         pendingLinkStep?.let { return it.step }
         if (pendingLinkBoard != null) return 0
         return latest?.linkStep ?: 0
+    }
+
+    private fun hostsUndercover(): Boolean =
+        lobby != null && latest?.mode == GameMode.UNDERCOVER && me != null && me == latest?.host
+
+    /** Undercover: the answer as sent from here, or as the server has it. */
+    private fun shownUndercover(): UndercoverResult? {
+        pendingUndercover?.let { return it.result }
+        return latest?.undercover
     }
 
     /** Spot: seated in a lobby whose state has come, and which is a Spot lobby. */
@@ -1282,6 +1318,7 @@ class SpellSession(
                     pendingPlan?.seq ?: 0,
                 ),
                 maxOf(pendingLinkBoard?.seq ?: 0, pendingLinkPlan?.seq ?: 0, pendingLinkStep?.seq ?: 0),
+                pendingUndercover?.seq ?: 0,
                 maxOf(pendingSpotTaken?.seq ?: 0, pendingSpotResult?.seq ?: 0),
                 maxOf(pendingIoPlayers?.seq ?: 0, pendingRings.values.maxOfOrNull { it.seq } ?: 0, pendingColour?.seq ?: 0),
             )
@@ -1340,6 +1377,7 @@ class SpellSession(
                 spotCurrent = pendingSpotTaken == null && pendingSpotResult == null,
                 ioPlayers = if (game == Game.INSIDE_OUT) shownIoPlayers() else 0,
                 ioRings = if (game == Game.INSIDE_OUT) shownRings() else emptyList(),
+                undercover = if (game == Game.UNDERCOVER) shownUndercover() else null,
             )
         }
         val id = lobby

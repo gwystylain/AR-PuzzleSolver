@@ -98,6 +98,10 @@ drawn anywhere on it.
   their turn and shown their next panel. The host steps through one pair at a time. Any
   number of pairs -- the practice game has 14 or 16, the room's easier levels 8 or 12. See
   [docs/LINK_PUZZLE.md](docs/LINK_PUZZLE.md).
+- **Undercover** — the same wall as six boards of random colours with one small shape by
+  itself in the middle, and that shape hidden in one of the six. Played as a lobby: the host
+  scans as in Link, and every phone shows the wall with the hidden shape picked out. Not yet
+  tried on the real game. See [docs/UNDERCOVER.md](docs/UNDERCOVER.md).
 
 **Spot** is a fourth camera room, and not a wall at all: a screen shows one picture after
 another, each with one thing changed. You take seven photos, one per picture, and the app
@@ -285,6 +289,8 @@ core/                      pure JVM, no Android -- unit-testable in milliseconds
     link/                  the panel wall: read in one pan, paired, and the shortest
                            walk through the pairs, alone or split between a team
                            -- see docs/LINK_PUZZLE.md
+    undercover/            the same wall as boards and one small shape: read in one pan,
+                           and the shape found in the boards -- see docs/UNDERCOVER.md
     strategy/              the orange-tile rooms, Strategy and Gridlock: bundled stages,
                            the pressing-order search and the split between players, no
                            camera -- see docs/STRATEGY_PUZZLE.md

@@ -62,6 +62,7 @@ import com.puzzlesolver.app.pipeline.ScanPipeline
 import com.puzzlesolver.core.puzzle.bombs.BombAdapter
 import com.puzzlesolver.core.puzzle.gems.GemAdapter
 import com.puzzlesolver.core.puzzle.link.LinkScanner
+import com.puzzlesolver.core.puzzle.undercover.UndercoverScanner
 import com.puzzlesolver.core.puzzle.spot.SpotFinder
 import com.puzzlesolver.core.puzzle.strategy.StrategyRoom
 import com.puzzlesolver.core.puzzle.terminal.TerminalAdapter
@@ -103,6 +104,7 @@ fun LandingScreen(
     onSelectInsideOut: () -> Unit,
     onSelectSpot: () -> Unit,
     onSelectLink: () -> Unit,
+    onSelectUndercover: () -> Unit,
     /** Whether the HUD shows the debug panel, switched at the foot of the page. */
     debug: Boolean,
     onToggleDebug: () -> Unit,
@@ -129,6 +131,8 @@ fun LandingScreen(
             } + Entry(LinkScanner.ID, "Link", camera = true, LOOKS.getValue(LinkScanner.ID), "live camera -- no AR, no replay") {
                 // Not from the registry either: Link is read by a pan of its own, like Mines.
                 onSelectLink()
+            } + Entry(UndercoverScanner.ID, "Undercover", camera = true, LOOKS.getValue(UndercoverScanner.ID), "live camera -- no AR, no replay") {
+                onSelectUndercover()
             } + StrategyRoom.entries.map { r ->
                 Entry(r.id, r.displayName, camera = false, LOOKS[r.id] ?: PLAIN, null) { onSelectGuide(r) }
             } + Entry(SPELLINATOR_ID, "Spellinator", camera = false, LOOKS.getValue(SPELLINATOR_ID), "online -- phones join one lobby") {
@@ -263,6 +267,7 @@ private val LOOKS: Map<String, Look> = mapOf(
     SIMON_ID to Look(SIMON_ACCENT, "Tap the colours as they flash, read the order back", 2500) { p, c -> simonGlyph(p, c) },
     SpotFinder.ID to Look(Color(0xFFFF3DCB), "Seven photos of the screen, every difference boxed", 2600) { p, c -> spotGlyph(p, c) },
     LinkScanner.ID to Look(LINK_ACCENT, "Every pair found, and who presses what, alone or as a team", 2800) { p, c -> linkGlyph(p, c) },
+    UndercoverScanner.ID to Look(UNDERCOVER_ACCENT, "The shape by itself, found where it hides in the boards", 2600) { p, c -> undercoverGlyph(p, c) },
 )
 
 private val PLAIN = Look(Color(0xFF9AA6B2), "", 1000) { _, c -> plainGlyph(c) }
@@ -699,6 +704,30 @@ private fun DrawScope.linkGlyph(phase: Float, accent: Color) {
     val to = corners[b] + Offset(tile / 2f, tile / 2f)
     val end = Offset(from.x + (to.x - from.x) * draw, from.y + (to.y - from.y) * draw)
     drawLine(accent, from, end, strokeWidth = s * 0.05f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+}
+
+/**
+ * A little board of coloured buttons; all but four of them dim, and those four -- an S -- are
+ * the shape that was hiding there.
+ */
+private fun DrawScope.undercoverGlyph(phase: Float, accent: Color) {
+    val s = size.minDimension
+    val n = 5
+    val b = s / n
+    val colours = listOf(0xFFFF3B3B, 0xFFFFE03B, 0xFF4DFF6E, 0xFF3B8FFF, 0xFFB94DFF)
+    val shape = setOf(2 * n + 2, 2 * n + 3, 3 * n + 1, 3 * n + 2)
+    // Hidden, then out in the open for the second half, fading either way.
+    val shown = ((phase - 0.35f) * 6f).coerceIn(0f, 1f) * ((1f - phase) * 8f).coerceIn(0f, 1f)
+    for (k in 0 until n * n) {
+        val colour = Color(colours[(k * 7 + k / n * 3) % colours.size])
+        val centre = Offset((k % n) * b + b / 2f, (k / n) * b + b / 2f)
+        if (k in shape) {
+            drawCircle(accent.copy(alpha = shown), b * 0.5f, centre)
+            drawCircle(colour, b * 0.34f, centre)
+        } else {
+            drawCircle(colour.copy(alpha = 1f - 0.75f * shown), b * 0.34f, centre)
+        }
+    }
 }
 
 private fun DrawScope.spotGlyph(phase: Float, accent: Color) {

@@ -57,40 +57,10 @@ object LinkPalette {
             w[i] = f[3]
         }
 
-        val seedX = FloatArray(LinkColour.COUNT) { LinkColour.chromaX(LinkColour.HUES[it], LinkColour.SATURATIONS[it]) }
-        val seedY = FloatArray(LinkColour.COUNT) { LinkColour.chromaY(LinkColour.HUES[it], LinkColour.SATURATIONS[it]) }
-        val cx = seedX.copyOf()
-        val cy = seedY.copyOf()
-        val assign = IntArray(n) { LinkColour.UNKNOWN }
-        repeat(ITERATIONS) {
-            for (i in 0 until n) assign[i] = if (w[i] > 0f) nearest(px[i], py[i], cx, cy) else LinkColour.UNKNOWN
-            for (c in 0 until LinkColour.COUNT) {
-                var sx = 0f
-                var sy = 0f
-                var sw = 0f
-                for (i in 0 until n) if (assign[i] == c) {
-                    sx += px[i] * w[i]
-                    sy += py[i] * w[i]
-                    sw += w[i]
-                }
-                if (sw <= 0f) {
-                    cx[c] = seedX[c]
-                    cy[c] = seedY[c]
-                    continue
-                }
-                val nx = sx / sw
-                val ny = sy / sw
-                val hue = hueOfPoint(nx, ny)
-                if (LinkColour.hueDistance(hue, LinkColour.HUES[c]) > MAX_DRIFT) {
-                    cx[c] = seedX[c]
-                    cy[c] = seedY[c]
-                } else {
-                    cx[c] = nx
-                    cy[c] = ny
-                }
-            }
-        }
-        for (i in 0 until n) assign[i] = if (w[i] > 0f) nearest(px[i], py[i], cx, cy) else LinkColour.UNKNOWN
+        val seeded = seededGroups(px, py, w)
+        val cx = seeded.cx
+        val cy = seeded.cy
+        val assign = seeded.assign
 
         val panels = votes.size
         val grouped = List(panels) { p -> IntArray(LinkPanel.CELLS) { assign[p * LinkPanel.CELLS + it] } }
@@ -138,7 +108,77 @@ object LinkPalette {
         }
     }
 
+    /**
+     * Names buttons with no twins to check the naming by, as on the Undercover wall: five
+     * groups found from nothing when the buttons really do fall in five, each a fair share of
+     * them and well apart; otherwise [name]'s groups, started from the usual places.
+     *
+     * @param features one per button, as [name] takes them
+     */
+    fun nameAlone(features: List<FloatArray>): IntArray {
+        val n = features.size
+        val px = FloatArray(n)
+        val py = FloatArray(n)
+        val w = FloatArray(n) { features[it][3] }
+        for (i in 0 until n) {
+            val f = features[i]
+            if (w[i] <= 0f) continue
+            val h = LinkColour.hueOf(f[0], f[1], f[2])
+            val s = LinkColour.saturationOf(f[0], f[1], f[2])
+            px[i] = LinkColour.chromaX(h, s)
+            py[i] = LinkColour.chromaY(h, s)
+        }
+        freeGroups(px, py, w)?.let { g ->
+            val fair = (0 until LinkColour.COUNT).all { c -> g.assign.count { it == c } * FAIR_SHARE >= n }
+            val apart = (0 until LinkColour.COUNT).all { a ->
+                (a + 1 until LinkColour.COUNT).all { b -> hypot(g.cx[a] - g.cx[b], g.cy[a] - g.cy[b]) >= CLEARLY_APART }
+            }
+            if (fair && apart) return g.assign
+        }
+        return seededGroups(px, py, w).assign
+    }
+
     private class Groups(val cx: FloatArray, val cy: FloatArray, val assign: IntArray)
+
+    /** Five groups by k-means from the colours' usual places, each held to [MAX_DRIFT] of its own. */
+    private fun seededGroups(px: FloatArray, py: FloatArray, w: FloatArray): Groups {
+        val n = px.size
+        val seedX = FloatArray(LinkColour.COUNT) { LinkColour.chromaX(LinkColour.HUES[it], LinkColour.SATURATIONS[it]) }
+        val seedY = FloatArray(LinkColour.COUNT) { LinkColour.chromaY(LinkColour.HUES[it], LinkColour.SATURATIONS[it]) }
+        val cx = seedX.copyOf()
+        val cy = seedY.copyOf()
+        val assign = IntArray(n) { LinkColour.UNKNOWN }
+        repeat(ITERATIONS) {
+            for (i in 0 until n) assign[i] = if (w[i] > 0f) nearest(px[i], py[i], cx, cy) else LinkColour.UNKNOWN
+            for (c in 0 until LinkColour.COUNT) {
+                var sx = 0f
+                var sy = 0f
+                var sw = 0f
+                for (i in 0 until n) if (assign[i] == c) {
+                    sx += px[i] * w[i]
+                    sy += py[i] * w[i]
+                    sw += w[i]
+                }
+                if (sw <= 0f) {
+                    cx[c] = seedX[c]
+                    cy[c] = seedY[c]
+                    continue
+                }
+                val nx = sx / sw
+                val ny = sy / sw
+                val hue = hueOfPoint(nx, ny)
+                if (LinkColour.hueDistance(hue, LinkColour.HUES[c]) > MAX_DRIFT) {
+                    cx[c] = seedX[c]
+                    cy[c] = seedY[c]
+                } else {
+                    cx[c] = nx
+                    cy[c] = ny
+                }
+            }
+        }
+        for (i in 0 until n) assign[i] = if (w[i] > 0f) nearest(px[i], py[i], cx, cy) else LinkColour.UNKNOWN
+        return Groups(cx, cy, assign)
+    }
 
     /**
      * Five groups found from nothing: the most saturated button first, then each time the
@@ -234,6 +274,10 @@ object LinkPalette {
 
     /** Groups nearer than this on the chroma plane are one colour read twice, not two. */
     private const val MIN_GROUP_SPACING = 0.12f
+
+    /** [nameAlone]: a colour has at least one button in this many, and is this far from the next. */
+    private const val FAIR_SHARE = 40
+    private const val CLEARLY_APART = 0.25f
 
     /** Twins first, distinct colours used to break a tie. */
     private fun score(cells: List<IntArray>): Int =
